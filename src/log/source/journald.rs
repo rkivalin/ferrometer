@@ -13,6 +13,10 @@ use crate::config::JournaldSourceConfig;
 use crate::error::{Error, Result};
 use crate::log::source::{Batch, Cursor, LogEntry, Source};
 
+/// How often an overdue cursor write is retried while the journal is quiet.
+/// Under load every ack retries it anyway.
+const CURSOR_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+
 /// Thin wrapper around a raw fd that implements AsRawFd but has no Drop,
 /// so tokio's AsyncFd does not close the fd when the Source is dropped —
 /// the fd is owned by the Journal and libsystemd closes it on Journal drop.
@@ -31,7 +35,9 @@ pub struct JournaldSource {
     /// closes the fd in Journal's Drop.
     async_fd: AsyncFd<JournalFdRef>,
     journal: Journal,
-    cursor_file: PathBuf,
+    cursor_file: CursorFile,
+    /// Position delivery has reached. This in-memory value is what the
+    /// source runs on; `cursor_file` is its copy for the next start.
     last_acked: Option<Cursor>,
     /// In-flight batch. Set when a batch is handed to the caller; cleared on
     /// ack. On peek during retry, we try_unwrap this Arc (safe because the
@@ -80,8 +86,11 @@ impl JournaldSource {
         let async_fd = AsyncFd::new(JournalFdRef(fd))
             .map_err(|e| Error::Source(format!("register journal fd: {e}")))?;
 
-        let cursor_file = config.cursor_file.clone();
-        let last_acked = read_saved_cursor(&cursor_file)?;
+        let cursor_file = CursorFile {
+            path: config.cursor_file.clone(),
+            dirty: false,
+        };
+        let last_acked = read_saved_cursor(&cursor_file.path)?;
 
         // Merge config static_labels with any extras passed from main
         // (typically {"instance": <config.instance.name>}). Extras win on
@@ -249,39 +258,27 @@ impl JournaldSource {
     /// signals new data. Once at least one entry is in hand, coalesce
     /// more entries within `batch_wait` up to `batch_size` entries or
     /// `batch_max_bytes` approximate bytes, whichever comes first.
+    ///
+    /// A read error with entries already in hand does not fail the batch:
+    /// the journal's read position is past them, so dropping them would
+    /// skip them for good. They are handed out instead, and the error comes
+    /// back from the next call if it was not a one-off.
     async fn build_batch(&mut self) -> Result<Batch> {
         if !self.positioned {
             self.position_to_start()?;
         }
 
         let mut batch = Batch::default();
-
-        // Immediate catch-up. On restart with a saved cursor there is
-        // typically a backlog of entries between the last acked cursor and
-        // the journal's current tail; reading them before awaiting fd
-        // events lets us drain the backlog right away instead of stalling
-        // for up to batch_wait (or forever, on a quiet system).
-        self.drain_available(&mut batch)?;
-
-        // Block until at least one entry is available if the catch-up
-        // found nothing.
-        while batch.entries.is_empty() {
-            self.wait_for_journal_event().await?;
-            self.drain_available(&mut batch)?;
-        }
-
-        // Coalesce more entries within the batch window.
-        let deadline = Instant::now() + self.batch_wait;
-        while self.batch_has_room(&batch) {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            let wakeup = tokio::select! {
-                r = self.wait_for_journal_event() => r,
-                _ = tokio::time::sleep(remaining) => break,
-            };
-            wakeup?;
-            self.drain_available(&mut batch)?;
+        if let Err(e) = self.fill_batch(&mut batch).await {
+            if batch.entries.is_empty() {
+                return Err(e);
+            }
+            tracing::warn!(
+                source = self.name,
+                error = %e,
+                entries = batch.entries.len(),
+                "journald: read failed mid-batch, shipping the entries read so far"
+            );
         }
 
         tracing::trace!(
@@ -292,22 +289,114 @@ impl JournaldSource {
         Ok(batch)
     }
 
-    fn persist_cursor(&self, cursor: &str) -> Result<()> {
-        if let Some(parent) = self.cursor_file.parent()
+    async fn fill_batch(&mut self, batch: &mut Batch) -> Result<()> {
+        // Immediate catch-up. On restart with a saved cursor there is
+        // typically a backlog of entries between the last acked cursor and
+        // the journal's current tail; reading them before awaiting fd
+        // events lets us drain the backlog right away instead of stalling
+        // for up to batch_wait (or forever, on a quiet system).
+        self.drain_available(batch)?;
+
+        // Block until at least one entry is available if the catch-up
+        // found nothing.
+        let mut cursor_retry_at = Instant::now() + CURSOR_RETRY_INTERVAL;
+        while batch.entries.is_empty() {
+            if self.cursor_file.dirty {
+                // No ack is coming while the journal is quiet, so the
+                // overdue cursor write has to be retried from here.
+                tokio::select! {
+                    r = self.wait_for_journal_event() => r?,
+                    _ = tokio::time::sleep_until(cursor_retry_at) => {
+                        if let Some(cursor) = &self.last_acked {
+                            self.cursor_file.persist(&self.name, cursor);
+                        }
+                        cursor_retry_at = Instant::now() + CURSOR_RETRY_INTERVAL;
+                        continue;
+                    }
+                }
+            } else {
+                self.wait_for_journal_event().await?;
+            }
+            self.drain_available(batch)?;
+        }
+
+        // Coalesce more entries within the batch window.
+        let deadline = Instant::now() + self.batch_wait;
+        while self.batch_has_room(batch) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let wakeup = tokio::select! {
+                r = self.wait_for_journal_event() => r,
+                _ = tokio::time::sleep(remaining) => break,
+            };
+            wakeup?;
+            self.drain_available(batch)?;
+        }
+        Ok(())
+    }
+}
+
+/// The on-disk copy of the last acked cursor: where shipping resumes after
+/// a restart. Delivery runs on the in-memory cursor, so a write that fails
+/// (full disk, I/O error) must not stop it. The file just falls behind
+/// until a later write succeeds; a restart in between re-sends what was
+/// shipped since, which Loki dedupes.
+struct CursorFile {
+    path: PathBuf,
+    /// The last write failed, so the file is older than the in-memory
+    /// cursor.
+    dirty: bool,
+}
+
+impl CursorFile {
+    /// Bring the file up to `cursor`. Failures are logged on state
+    /// transitions only: `warn` when writes start failing, `info` when they
+    /// work again, `debug` for each repeat in between.
+    fn persist(&mut self, source: &str, cursor: &str) {
+        match self.write(cursor) {
+            Ok(()) => {
+                if self.dirty {
+                    tracing::info!(
+                        source,
+                        path = %self.path.display(),
+                        "journald: cursor file is up to date again"
+                    );
+                }
+                self.dirty = false;
+            }
+            Err(e) => {
+                if self.dirty {
+                    tracing::debug!(source, error = %e, "journald: cursor write still failing");
+                } else {
+                    tracing::warn!(
+                        source,
+                        error = %e,
+                        "journald: cursor write failed, shipping continues from the in-memory \
+                         cursor; a restart before this recovers re-sends entries shipped since"
+                    );
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn write(&self, cursor: &str) -> Result<()> {
+        if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|e| Error::FileRead {
+            std::fs::create_dir_all(parent).map_err(|e| Error::FileWrite {
                 path: parent.to_path_buf(),
                 source: e,
             })?;
         }
-        let tmp = self.cursor_file.with_extension("tmp");
-        std::fs::write(&tmp, cursor).map_err(|e| Error::FileRead {
+        let tmp = self.path.with_extension("tmp");
+        std::fs::write(&tmp, cursor).map_err(|e| Error::FileWrite {
             path: tmp.clone(),
             source: e,
         })?;
-        std::fs::rename(&tmp, &self.cursor_file).map_err(|e| Error::FileRead {
-            path: self.cursor_file.clone(),
+        std::fs::rename(&tmp, &self.path).map_err(|e| Error::FileWrite {
+            path: self.path.clone(),
             source: e,
         })?;
         Ok(())
@@ -338,7 +427,16 @@ impl Source for JournaldSource {
                 tracing::warn!(error = %e, "journald: process() during top-up failed");
             }
             let before = batch.entries.len();
-            self.drain_available(&mut batch)?;
+            // Topping up is opportunistic, so a read error is not worth
+            // failing the retry over: the batch is deliverable as it
+            // stands, including anything appended before the error.
+            if let Err(e) = self.drain_available(&mut batch) {
+                tracing::warn!(
+                    source = self.name,
+                    error = %e,
+                    "journald: top-up of in-flight batch failed"
+                );
+            }
             if batch.entries.len() > before {
                 tracing::debug!(
                     added = batch.entries.len() - before,
@@ -361,9 +459,11 @@ impl Source for JournaldSource {
     }
 
     async fn ack(&mut self, cursor: &Cursor) -> Result<()> {
-        self.persist_cursor(cursor)?;
+        // Advance in memory whether or not the file write succeeds; see
+        // `CursorFile` for why a failed write must not hold up delivery.
         self.last_acked = Some(cursor.clone());
         self.in_flight = None;
+        self.cursor_file.persist(&self.name, cursor);
         Ok(())
     }
 
@@ -387,5 +487,41 @@ fn read_saved_cursor(path: &PathBuf) -> Result<Option<Cursor>> {
             path: path.clone(),
             source: e,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_cursor_write_leaves_file_behind_until_a_later_write_succeeds() {
+        let dir =
+            std::env::temp_dir().join(format!("ferrometer-cursor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("journal.cursor");
+        let mut file = CursorFile {
+            path: path.clone(),
+            dirty: false,
+        };
+
+        file.persist("test", "c1");
+        assert!(!file.dirty);
+        assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c1"));
+
+        // A directory where the tmp file goes makes the write fail, standing
+        // in for a full disk.
+        let tmp = path.with_extension("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        file.persist("test", "c2");
+        assert!(file.dirty);
+        assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c1"));
+
+        std::fs::remove_dir(&tmp).unwrap();
+        file.persist("test", "c3");
+        assert!(!file.dirty);
+        assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c3"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

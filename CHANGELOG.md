@@ -6,6 +6,12 @@
 
 ### Fixes
 
+- A log shipper could stop for good, silently, while the process and metrics forwarding kept running: any error from the journald source — in practice a failed write of the cursor file, e.g. on a briefly full disk — ended the shipper task, and nothing logged it or restarted it. Three changes:
+  - A cursor file that cannot be written no longer holds up shipping. The cursor advances in memory regardless, and the write is retried on every later ack and every 30s while the journal is quiet. Logged on state transitions only: `warn` when writes start failing, `info` when the file is up to date again. A restart while the file is behind re-sends the entries shipped since (Loki dedupes identical entries).
+  - Other source errors are retried instead of ending the shipper: a failed journal read or ack is logged at `warn` and retried with the shipper's exponential backoff. A read error part-way through a batch no longer discards the entries already read.
+  - `ferrometer run` exits non-zero as soon as any of its tasks (metrics pipeline, log shippers) fails, rather than only noticing once the metrics pipeline has stopped, so `Restart=on-failure` in the shipped unit applies.
+- Cursor file write errors are reported as `failed to write <path>` instead of `failed to read <path>`.
+
 ### Changes
 
 ## 0.5.0 (2026-08-29)

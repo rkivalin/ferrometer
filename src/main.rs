@@ -76,17 +76,14 @@ async fn main() -> anyhow::Result<()> {
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async move {
-                    let metrics_handle = tokio::spawn(pipeline::run(config));
+                    let mut tasks = tokio::task::JoinSet::new();
+                    tasks.spawn(async move {
+                        ("metrics pipeline".to_string(), pipeline::run(config).await)
+                    });
 
-                    let logs_handles = spawn_logs(logs_config, instance_name).await?;
+                    spawn_logs(&mut tasks, logs_config, instance_name).await?;
 
-                    metrics_handle
-                        .await
-                        .map_err(|e| anyhow::anyhow!("metrics task: {e}"))??;
-                    for h in logs_handles {
-                        h.await.map_err(|e| anyhow::anyhow!("logs task: {e}"))??;
-                    }
-                    Ok::<_, anyhow::Error>(())
+                    wait_for_tasks(tasks).await
                 })
                 .await?;
         }
@@ -107,11 +104,29 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A long-running task's name (for the error message) and how it ended.
+type TaskResult = (String, error::Result<()>);
+
+/// Wait for every task, failing as soon as one of them fails or panics, so
+/// that the process exits non-zero and systemd restarts the service. The
+/// tasks have to be watched together: awaited one after another, a task
+/// that died early goes unnoticed for as long as the ones ahead of it keep
+/// running. A task that returns cleanly (shutdown, or nothing configured
+/// for it) is not a failure; the rest are still awaited.
+async fn wait_for_tasks(mut tasks: tokio::task::JoinSet<TaskResult>) -> anyhow::Result<()> {
+    while let Some(joined) = tasks.join_next().await {
+        let (name, result) = joined.map_err(|e| anyhow::anyhow!("task: {e}"))?;
+        result.map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
 async fn spawn_logs(
+    tasks: &mut tokio::task::JoinSet<TaskResult>,
     logs_config: config::LogsConfig,
     instance_name: String,
-) -> anyhow::Result<Vec<tokio::task::JoinHandle<error::Result<()>>>> {
+) -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
     use config::{LogSinkConfig, LogSourceConfig};
@@ -121,7 +136,6 @@ async fn spawn_logs(
     use log::source::Source;
     use log::source::journald::JournaldSource;
 
-    let mut handles = Vec::new();
     for (name, shipper_config) in logs_config.shippers {
         let mut extra_static_labels = BTreeMap::new();
         extra_static_labels.insert("instance".to_string(), instance_name.clone());
@@ -140,16 +154,17 @@ async fn spawn_logs(
             shipper_config.backoff_initial,
             shipper_config.backoff_max,
         );
-        handles.push(tokio::task::spawn_local(shipper.run()));
+        tasks.spawn_local(async move { (format!("log shipper {name}"), shipper.run().await) });
     }
-    Ok(handles)
+    Ok(())
 }
 
 #[cfg(not(all(feature = "log-source-journald-systemd", feature = "log-sink-loki")))]
 async fn spawn_logs(
+    _tasks: &mut tokio::task::JoinSet<TaskResult>,
     logs_config: config::LogsConfig,
     _instance_name: String,
-) -> anyhow::Result<Vec<tokio::task::JoinHandle<error::Result<()>>>> {
+) -> anyhow::Result<()> {
     if !logs_config.shippers.is_empty() {
         tracing::warn!(
             count = logs_config.shippers.len(),
@@ -157,5 +172,39 @@ async fn spawn_logs(
              are not compiled in; log shipping disabled"
         );
     }
-    Ok(Vec::new())
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(name: &str) -> TaskResult {
+        (name.to_string(), Err(error::Error::Config("boom".into())))
+    }
+
+    #[tokio::test]
+    async fn task_failure_is_reported_while_other_tasks_keep_running() {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(std::future::pending::<TaskResult>());
+        tasks.spawn(async { failed("log shipper journal") });
+        let err = wait_for_tasks(tasks).await.unwrap_err();
+        assert_eq!(err.to_string(), "log shipper journal: config error: boom");
+    }
+
+    #[tokio::test]
+    async fn clean_task_exit_keeps_waiting_for_the_rest() {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async { ("metrics pipeline".to_string(), Ok(())) });
+        tasks.spawn(async {
+            tokio::task::yield_now().await;
+            failed("log shipper journal")
+        });
+        assert!(wait_for_tasks(tasks).await.is_err());
+
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async { ("metrics pipeline".to_string(), Ok(())) });
+        tasks.spawn(async { ("log shipper journal".to_string(), Ok(())) });
+        assert!(wait_for_tasks(tasks).await.is_ok());
+    }
 }

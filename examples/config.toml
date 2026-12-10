@@ -126,12 +126,15 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # Logs: each [logs.shippers.<name>] entry pairs one source with one sink.
 # The journald source seeks to the last acked cursor on start, so restarts
 # don't lose or duplicate entries. journald itself is the durable buffer
-# during a sink outage — there is no in-memory queue.
+# during a sink outage — there is no in-memory queue. If the cursor file
+# cannot be written, shipping continues from the in-memory cursor and the
+# write is retried; a restart before it succeeds re-sends entries shipped
+# since.
 # ----------------------------------------------------------------------------
 
 # [logs.shippers.journal]
-# Exponential backoff for failed ships; doubles per consecutive failure up
-# to backoff-max, resets on success.
+# Exponential backoff for failed ships and failed journal reads; doubles per
+# consecutive failure up to backoff-max, resets on success.
 # backoff-initial = "1s"
 # backoff-max = "5m"
 #

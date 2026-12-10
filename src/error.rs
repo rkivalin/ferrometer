@@ -41,6 +41,13 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
+    #[error("failed to write {path}: {source}")]
+    FileWrite {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 

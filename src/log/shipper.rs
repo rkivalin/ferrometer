@@ -27,14 +27,18 @@ use crate::log::source::{Batch, LogEntry, Source};
 /// valid entries and dropped the rest — so the shipper logs it at error
 /// level with the sink's message and treats the request as delivered.
 ///
+/// Source errors are treated as transient: a failed read or ack is logged
+/// and retried after the same backoff. The shipper never gives up on its
+/// own, since one that has returned ships nothing until the process
+/// restarts.
+///
 /// No ring buffer — the underlying log store (e.g. journald) is the
 /// durable buffer. During a sink outage memory stays flat; on recovery
 /// the shipper walks forward from the last acked cursor.
 pub struct Shipper {
     source: Box<dyn Source>,
     sink: Box<dyn Sink>,
-    backoff_initial: Duration,
-    backoff_max: Duration,
+    backoff: Backoff,
 }
 
 impl Shipper {
@@ -47,15 +51,17 @@ impl Shipper {
         Self {
             source,
             sink,
-            backoff_initial,
-            backoff_max,
+            backoff: Backoff {
+                initial: backoff_initial,
+                max: backoff_max,
+                current: Duration::ZERO,
+                until: None,
+            },
         }
     }
 
     pub async fn run(mut self) -> Result<()> {
         let mut shutdown = std::pin::pin!(signal::ctrl_c());
-        let mut backoff = Duration::ZERO;
-        let mut backoff_until: Option<Instant> = None;
         let mut progress = Progress::default();
 
         tracing::info!(
@@ -65,7 +71,7 @@ impl Shipper {
         );
 
         loop {
-            if let Some(deadline) = backoff_until {
+            if let Some(deadline) = self.backoff.until {
                 let now = Instant::now();
                 if let Some(wait) = deadline.checked_duration_since(now) {
                     tokio::select! {
@@ -76,13 +82,25 @@ impl Shipper {
             }
 
             let batch = tokio::select! {
-                b = self.source.peek_batch() => b?,
+                b = self.source.peek_batch() => b,
                 _ = &mut shutdown => break,
             };
 
-            let Some(batch) = batch else {
+            let batch = match batch {
+                Ok(Some(batch)) => batch,
                 // Source reports it's exhausted; nothing more to do.
-                break;
+                Ok(None) => break,
+                Err(e) => {
+                    let backoff = self.backoff.fail();
+                    tracing::warn!(
+                        source = self.source.name(),
+                        sink = self.sink.name(),
+                        error = %e,
+                        backoff_ms = backoff.as_millis() as u64,
+                        "log source read failed"
+                    );
+                    continue;
+                }
             };
 
             let total = batch.entries.len();
@@ -90,7 +108,7 @@ impl Shipper {
             if pending.is_empty() {
                 // Everything delivered (or the batch was empty) — ack and
                 // start fresh.
-                self.finish_batch(&batch, &mut progress).await?;
+                self.finish_batch(&batch, &mut progress).await;
                 continue;
             }
             let n = pending.len().min(progress.chunk);
@@ -105,10 +123,9 @@ impl Shipper {
             match send_result {
                 Ok(()) => {
                     progress.sent += n;
-                    backoff = Duration::ZERO;
-                    backoff_until = None;
+                    self.backoff.reset();
                     if progress.sent >= total {
-                        self.finish_batch(&batch, &mut progress).await?;
+                        self.finish_batch(&batch, &mut progress).await;
                     } else {
                         tracing::debug!(
                             source = self.source.name(),
@@ -135,7 +152,7 @@ impl Shipper {
                         progress.sent += 1;
                         progress.dropped += 1;
                         if progress.sent >= total {
-                            self.finish_batch(&batch, &mut progress).await?;
+                            self.finish_batch(&batch, &mut progress).await;
                         }
                     } else {
                         progress.chunk = n / 2;
@@ -163,19 +180,13 @@ impl Shipper {
                     );
                     progress.sent += n;
                     progress.rejected += n;
-                    backoff = Duration::ZERO;
-                    backoff_until = None;
+                    self.backoff.reset();
                     if progress.sent >= total {
-                        self.finish_batch(&batch, &mut progress).await?;
+                        self.finish_batch(&batch, &mut progress).await;
                     }
                 }
                 Err(e) => {
-                    backoff = if backoff.is_zero() {
-                        self.backoff_initial
-                    } else {
-                        (backoff * 2).min(self.backoff_max)
-                    };
-                    backoff_until = Some(Instant::now() + backoff);
+                    let backoff = self.backoff.fail();
                     tracing::warn!(
                         source = self.source.name(),
                         sink = self.sink.name(),
@@ -200,8 +211,22 @@ impl Shipper {
     /// Ack the in-flight batch and reset split progress. If delivery was
     /// anything other than one clean request, summarise how it went at info
     /// so the outcome of a split is visible without debug logging.
-    async fn finish_batch(&mut self, batch: &Batch, progress: &mut Progress) -> Result<()> {
-        self.source.ack(&batch.end_cursor).await?;
+    ///
+    /// A failed ack leaves `progress` alone: after the backoff the same
+    /// batch comes back from `peek_batch` with nothing left to send (unless
+    /// it was topped up), and only the ack is retried.
+    async fn finish_batch(&mut self, batch: &Batch, progress: &mut Progress) {
+        if let Err(e) = self.source.ack(&batch.end_cursor).await {
+            let backoff = self.backoff.fail();
+            tracing::warn!(
+                source = self.source.name(),
+                sink = self.sink.name(),
+                error = %e,
+                backoff_ms = backoff.as_millis() as u64,
+                "log source ack failed"
+            );
+            return;
+        }
         if progress.splits > 0 || progress.dropped > 0 || progress.rejected > 0 {
             tracing::info!(
                 source = self.source.name(),
@@ -216,7 +241,34 @@ impl Shipper {
             );
         }
         *progress = Progress::default();
-        Ok(())
+    }
+}
+
+/// Exponential backoff shared by every step the shipper retries (send,
+/// source read, ack): doubles per consecutive failure up to `max`, reset by
+/// a delivered request.
+struct Backoff {
+    initial: Duration,
+    max: Duration,
+    current: Duration,
+    until: Option<Instant>,
+}
+
+impl Backoff {
+    /// Record a failure and return how long the shipper now waits.
+    fn fail(&mut self) -> Duration {
+        self.current = if self.current.is_zero() {
+            self.initial
+        } else {
+            (self.current * 2).min(self.max)
+        };
+        self.until = Some(Instant::now() + self.current);
+        self.current
+    }
+
+    fn reset(&mut self) {
+        self.current = Duration::ZERO;
+        self.until = None;
     }
 }
 
@@ -294,18 +346,31 @@ mod tests {
         b
     }
 
+    /// How many times each source call fails before it starts working.
+    #[derive(Default)]
+    struct SourceFaults {
+        peeks: usize,
+        acks: usize,
+    }
+
     /// Serves a fixed list of batches, then reports exhaustion. Emulates the
-    /// real contract: peek returns the same batch until ack.
+    /// real contract: peek returns the same batch until ack, and a failed
+    /// call changes nothing.
     struct MockSource {
         batches: Vec<Arc<Batch>>,
         next: usize,
         in_flight: Option<Arc<Batch>>,
         acks: Rc<RefCell<Vec<String>>>,
+        faults: SourceFaults,
     }
 
     #[async_trait(?Send)]
     impl Source for MockSource {
         async fn peek_batch(&mut self) -> Result<Option<Arc<Batch>>> {
+            if self.faults.peeks > 0 {
+                self.faults.peeks -= 1;
+                return Err(Error::Source("read failed".into()));
+            }
             if let Some(b) = &self.in_flight {
                 return Ok(Some(b.clone()));
             }
@@ -317,6 +382,10 @@ mod tests {
             Ok(Some(b.clone()))
         }
         async fn ack(&mut self, cursor: &String) -> Result<()> {
+            if self.faults.acks > 0 {
+                self.faults.acks -= 1;
+                return Err(Error::Source("ack failed".into()));
+            }
             self.acks.borrow_mut().push(cursor.clone());
             self.in_flight = None;
             Ok(())
@@ -365,6 +434,15 @@ mod tests {
         max_entries: usize,
         max_line: usize,
     ) -> (Vec<Vec<String>>, Vec<String>, usize) {
+        run_with_faults(batches, max_entries, max_line, SourceFaults::default()).await
+    }
+
+    async fn run_with_faults(
+        batches: Vec<Batch>,
+        max_entries: usize,
+        max_line: usize,
+        faults: SourceFaults,
+    ) -> (Vec<Vec<String>>, Vec<String>, usize) {
         let acks = Rc::new(RefCell::new(Vec::new()));
         let sends = Arc::new(Mutex::new(Vec::new()));
         let attempts = Arc::new(Mutex::new(0));
@@ -373,6 +451,7 @@ mod tests {
             next: 0,
             in_flight: None,
             acks: acks.clone(),
+            faults,
         };
         let sink = MockSink {
             max_entries,
@@ -461,6 +540,43 @@ mod tests {
         assert_eq!(sends, vec![vec!["c"]]);
         assert_eq!(acks, vec!["c1", "c2"]);
         assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn source_read_error_is_retried() {
+        let faults = SourceFaults { peeks: 3, acks: 0 };
+        let (sends, acks, attempts) =
+            run_with_faults(vec![batch(&["a", "b"], "c1")], 100, 100, faults).await;
+        assert_eq!(sends, vec![vec!["a", "b"]]);
+        assert_eq!(acks, vec!["c1"]);
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn failed_ack_is_retried_without_resending() {
+        let faults = SourceFaults { peeks: 0, acks: 3 };
+        let (sends, acks, attempts) = run_with_faults(
+            vec![batch(&["a", "b"], "c1"), batch(&["c"], "c2")],
+            100,
+            100,
+            faults,
+        )
+        .await;
+        assert_eq!(sends, vec![vec!["a", "b"], vec!["c"]]);
+        assert_eq!(acks, vec!["c1", "c2"]);
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn failed_ack_after_a_split_keeps_delivery_progress() {
+        let msgs = ["a", "b", "c", "d"];
+        let faults = SourceFaults { peeks: 0, acks: 2 };
+        let (sends, acks, attempts) =
+            run_with_faults(vec![batch(&msgs, "c1")], 2, 100, faults).await;
+        // 4 rejected, then 2 + 2 delivered; the ack retries send nothing.
+        assert_eq!(sends, vec![vec!["a", "b"], vec!["c", "d"]]);
+        assert_eq!(acks, vec!["c1"]);
+        assert_eq!(attempts, 3);
     }
 
     #[test]

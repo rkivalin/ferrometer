@@ -1,6 +1,20 @@
 ferrometer (0.6.0-1) unstable; urgency=low
 
-  * No changes
+  * Fix: a log shipper could stop for good, silently, while the process and
+    metrics forwarding kept running. Any journald source error (in practice
+    a failed cursor file write, e.g. on a briefly full disk) ended the
+    shipper task and nothing logged or restarted it.
+  * Fix: a cursor file that cannot be written no longer holds up shipping.
+    The cursor advances in memory and the write is retried on every later
+    ack and every 30s while the journal is quiet (warn when writes start
+    failing, info on recovery). A restart while the file is behind re-sends
+    the entries shipped since.
+  * Fix: failed journal reads and acks are logged at warn and retried with
+    the shipper's backoff instead of ending the shipper. A read error
+    part-way through a batch no longer discards the entries already read.
+  * Fix: `ferrometer run` exits non-zero as soon as any of its tasks fails,
+    so Restart=on-failure applies.
+  * Cursor file write errors say "failed to write", not "failed to read".
 
  -- Roman Kivalin <roman@shl.dev>  Sat, 29 Aug 2026 00:00:00 +0000
 

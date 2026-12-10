@@ -88,10 +88,20 @@ pub trait Source {
     /// Returns `None` only in cases where the source is exhausted with no
     /// more data forthcoming (not applicable to tailing sources like
     /// journald). Cancellation is handled by the caller via tokio::select!.
+    ///
+    /// An error is transient as far as the shipper is concerned: it backs
+    /// off and calls again. The source must therefore fail without losing
+    /// anything — an in-flight batch stays exactly as it was, and entries
+    /// already read from the underlying store are not skipped.
     async fn peek_batch(&mut self) -> Result<Option<Arc<Batch>>>;
 
     /// Advance the cursor past the given position and persist it so a
-    /// subsequent process restart resumes from the same place.
+    /// subsequent process restart resumes from the same place. A source
+    /// that can keep going without the persisted copy should not fail the
+    /// ack over it (journald advances in memory and retries the write).
+    ///
+    /// On `Err` the batch stays in flight: the shipper backs off, gets the
+    /// same batch from `peek_batch` and retries the ack without re-sending.
     async fn ack(&mut self, cursor: &Cursor) -> Result<()>;
 
     fn name(&self) -> &str;
