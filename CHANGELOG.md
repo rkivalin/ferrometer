@@ -11,6 +11,11 @@
   - Other source errors are retried instead of ending the shipper: a failed journal read or ack is logged at `warn` and retried with the shipper's exponential backoff. A read error part-way through a batch no longer discards the entries already read.
   - `ferrometer run` exits non-zero as soon as any of its tasks (metrics pipeline, log shippers) fails, rather than only noticing once the metrics pipeline has stopped, so `Restart=on-failure` in the shipped unit applies.
 - Cursor file write errors are reported as `failed to write <path>` instead of `failed to read <path>`.
+- `systemctl stop` / `restart`, package upgrades and host shutdown killed ferrometer outright: it handled only SIGINT, and systemd stops a service with SIGTERM. SIGTERM now gets the same graceful shutdown as Ctrl-C:
+  - Metrics collected but not yet submitted, and whatever a forwarder still has buffered (e.g. while backing off from an endpoint that was down), get a final send attempt instead of being dropped.
+  - The stop shows in the journal — `received shutdown signal` (now with the signal's name), `log shipper stopped`, `shutdown complete` — so a clean stop can be told from a kill, and the process exits 0.
+  - On its way out the journald source makes one more attempt at an overdue cursor file write (see above), so a stop after a failed write re-sends no more than it has to. `warn` if the file is still behind.
+  - Shutdown is bounded. A forwarder first finishes the request it has in flight and then makes its final attempt, each up to its `timeout` (default 30s) against an endpoint that has stopped answering; 45s after the signal ferrometer logs a `warn` and exits anyway, half of systemd's default `TimeoutStopSec`. It also no longer waits on exit for a blocking call that is stuck, such as `statvfs` on a dead mount.
 
 ### Changes
 

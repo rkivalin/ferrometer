@@ -15,6 +15,14 @@ ferrometer (0.6.0-1) unstable; urgency=low
   * Fix: `ferrometer run` exits non-zero as soon as any of its tasks fails,
     so Restart=on-failure applies.
   * Cursor file write errors say "failed to write", not "failed to read".
+  * Fix: SIGTERM (systemctl stop/restart, package upgrades, host shutdown)
+    killed ferrometer outright; only SIGINT was handled. It now shuts down
+    gracefully on both: buffered metrics get a final send attempt, the
+    journald source makes a last attempt at an overdue cursor file write,
+    the stop is logged and the process exits 0.
+  * Shutdown is bounded: 45s after the signal ferrometer exits even if a
+    forwarder is still waiting on an endpoint that has stopped answering,
+    well inside systemd's default TimeoutStopSec of 90s.
 
  -- Roman Kivalin <roman@shl.dev>  Sat, 29 Aug 2026 00:00:00 +0000
 

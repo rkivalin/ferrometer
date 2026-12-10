@@ -72,5 +72,9 @@ snap = { version = "1", optional = true }
 # Encoding (for basic auth)
 base64 = "0.22"
 
+[dev-dependencies]
+# Sending signals to the binary under test
+nix = { version = "0.31", features = ["signal"] }
+
 [build-dependencies]
 prost-build = "0.14"

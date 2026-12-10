@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::signal;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -10,6 +9,7 @@ use crate::collector::Collector;
 use crate::config::{CollectorConfig, Config, ForwarderConfig};
 use crate::error::Result;
 use crate::forwarder::Forwarder;
+use crate::shutdown::Shutdown;
 use crate::signal::Metric;
 
 /// Hard-coded soft deadline: how long a "ready" batch waits for slower
@@ -43,7 +43,7 @@ struct Finished {
     soft_deadline_at: Instant,
 }
 
-pub async fn run(config: Config) -> Result<()> {
+pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     // Build collectors into Scheduled entries.
     let now = Instant::now();
     let mut scheduleds: Vec<Scheduled> = Vec::new();
@@ -76,7 +76,7 @@ pub async fn run(config: Config) -> Result<()> {
         "pipeline started"
     );
 
-    scheduler_loop(scheduleds, &forwarders).await?;
+    scheduler_loop(scheduleds, &forwarders, shutdown).await?;
 
     // Signal forwarders to flush and exit, then await their tasks
     for fwd in &forwarders {
@@ -95,8 +95,9 @@ pub async fn run(config: Config) -> Result<()> {
 async fn scheduler_loop(
     mut scheduleds: Vec<Scheduled>,
     forwarders: &[Arc<dyn Forwarder>],
+    shutdown: Shutdown,
 ) -> Result<()> {
-    let mut shutdown = std::pin::pin!(signal::ctrl_c());
+    let mut shutdown = std::pin::pin!(shutdown.requested());
     let (result_tx, mut result_rx) = mpsc::channel::<CollectionResult>(32);
     let mut finished: Vec<Finished> = Vec::new();
 
@@ -179,7 +180,6 @@ async fn scheduler_loop(
         tokio::select! {
             biased;
             _ = &mut shutdown => {
-                tracing::info!("received shutdown signal");
                 // Abort in-flight collectors.
                 for s in &mut scheduleds {
                     if let Some(h) = s.active.take() { h.abort(); }

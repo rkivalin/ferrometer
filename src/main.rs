@@ -13,6 +13,7 @@ mod journal_log;
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
 mod log;
 mod pipeline;
+mod shutdown;
 mod signal;
 #[cfg(any(
     feature = "forwarder-otlphttp",
@@ -24,13 +25,36 @@ mod tls;
 #[cfg(feature = "forwarder-otlphttp")]
 mod proto;
 
+use std::time::Duration;
+
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use cli::{Cli, Command};
+use shutdown::Shutdown;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
+/// How long the tasks get to wind down after a shutdown request before the
+/// process exits without them. The slow part is the metrics flush: a
+/// forwarder finishes the request it has in flight and then makes its final
+/// attempt, each of which can take its full request timeout against an
+/// endpoint that has stopped answering. Half of systemd's default
+/// `TimeoutStopSec` (90s), past which the stop ends in SIGKILL and counts as
+/// failed.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(45);
+
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // Dropping the runtime would wait for blocking-pool threads for as long
+    // as they take (a statvfs on a dead mount, a DNS lookup). Nothing they
+    // do matters once we are exiting, so do not let them hold up the stop.
+    runtime.shutdown_background();
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
     // Install ring as the default rustls crypto provider. We link rustls
     // with `ring` (all-Rust, no C toolchain) and `rustls-no-provider` at the
     // reqwest layer, so reqwest's ClientBuilder would otherwise fail at
@@ -69,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
             let config = config::Config::load(&cli.config)?;
             let logs_config = config.logs.clone();
             let instance_name = config.instance.name.clone();
+            let shutdown = Shutdown::on_signals()?;
 
             // LocalSet hosts !Send tasks (e.g. the log shipper with the
             // systemd crate's Journal, which is neither Send nor Sync).
@@ -77,13 +102,17 @@ async fn main() -> anyhow::Result<()> {
             local
                 .run_until(async move {
                     let mut tasks = tokio::task::JoinSet::new();
+                    let pipeline_shutdown = shutdown.clone();
                     tasks.spawn(async move {
-                        ("metrics pipeline".to_string(), pipeline::run(config).await)
+                        (
+                            "metrics pipeline".to_string(),
+                            pipeline::run(config, pipeline_shutdown).await,
+                        )
                     });
 
-                    spawn_logs(&mut tasks, logs_config, instance_name).await?;
+                    spawn_logs(&mut tasks, logs_config, instance_name, &shutdown).await?;
 
-                    wait_for_tasks(tasks).await
+                    wait_for_tasks(tasks, shutdown, SHUTDOWN_GRACE).await
                 })
                 .await?;
         }
@@ -113,12 +142,38 @@ type TaskResult = (String, error::Result<()>);
 /// that died early goes unnoticed for as long as the ones ahead of it keep
 /// running. A task that returns cleanly (shutdown, or nothing configured
 /// for it) is not a failure; the rest are still awaited.
-async fn wait_for_tasks(mut tasks: tokio::task::JoinSet<TaskResult>) -> anyhow::Result<()> {
-    while let Some(joined) = tasks.join_next().await {
+///
+/// Once shutdown has been requested the tasks have `grace` left to finish.
+/// After that the wait is over and whatever is still running is abandoned:
+/// the stop was asked for, so it must not hang on a task that cannot
+/// complete.
+async fn wait_for_tasks(
+    mut tasks: tokio::task::JoinSet<TaskResult>,
+    shutdown: Shutdown,
+    grace: Duration,
+) -> anyhow::Result<()> {
+    let mut grace_over = std::pin::pin!(async {
+        shutdown.requested().await;
+        tokio::time::sleep(grace).await;
+    });
+    loop {
+        let joined = tokio::select! {
+            joined = tasks.join_next() => joined,
+            _ = &mut grace_over => {
+                tracing::warn!(
+                    grace_secs = grace.as_secs(),
+                    unfinished = tasks.len(),
+                    "tasks still running after the shutdown grace period, exiting without them"
+                );
+                return Ok(());
+            }
+        };
+        let Some(joined) = joined else {
+            return Ok(());
+        };
         let (name, result) = joined.map_err(|e| anyhow::anyhow!("task: {e}"))?;
         result.map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     }
-    Ok(())
 }
 
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
@@ -126,6 +181,7 @@ async fn spawn_logs(
     tasks: &mut tokio::task::JoinSet<TaskResult>,
     logs_config: config::LogsConfig,
     instance_name: String,
+    shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
@@ -154,7 +210,10 @@ async fn spawn_logs(
             shipper_config.backoff_initial,
             shipper_config.backoff_max,
         );
-        tasks.spawn_local(async move { (format!("log shipper {name}"), shipper.run().await) });
+        let shutdown = shutdown.clone();
+        tasks.spawn_local(
+            async move { (format!("log shipper {name}"), shipper.run(shutdown).await) },
+        );
     }
     Ok(())
 }
@@ -164,6 +223,7 @@ async fn spawn_logs(
     _tasks: &mut tokio::task::JoinSet<TaskResult>,
     logs_config: config::LogsConfig,
     _instance_name: String,
+    _shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
     if !logs_config.shippers.is_empty() {
         tracing::warn!(
@@ -183,12 +243,18 @@ mod tests {
         (name.to_string(), Err(error::Error::Config("boom".into())))
     }
 
+    /// Wait with shutdown never requested.
+    async fn wait(tasks: tokio::task::JoinSet<TaskResult>) -> anyhow::Result<()> {
+        let (_trigger, shutdown) = shutdown::channel();
+        wait_for_tasks(tasks, shutdown, Duration::ZERO).await
+    }
+
     #[tokio::test]
     async fn task_failure_is_reported_while_other_tasks_keep_running() {
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(std::future::pending::<TaskResult>());
         tasks.spawn(async { failed("log shipper journal") });
-        let err = wait_for_tasks(tasks).await.unwrap_err();
+        let err = wait(tasks).await.unwrap_err();
         assert_eq!(err.to_string(), "log shipper journal: config error: boom");
     }
 
@@ -200,11 +266,35 @@ mod tests {
             tokio::task::yield_now().await;
             failed("log shipper journal")
         });
-        assert!(wait_for_tasks(tasks).await.is_err());
+        assert!(wait(tasks).await.is_err());
 
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(async { ("metrics pipeline".to_string(), Ok(())) });
         tasks.spawn(async { ("log shipper journal".to_string(), Ok(())) });
-        assert!(wait_for_tasks(tasks).await.is_ok());
+        assert!(wait(tasks).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn stuck_task_does_not_hold_up_shutdown_past_the_grace_period() {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(std::future::pending::<TaskResult>());
+        let (trigger, shutdown) = shutdown::channel();
+        trigger.trigger();
+        let waited = wait_for_tasks(tasks, shutdown, Duration::from_millis(20));
+        let result = tokio::time::timeout(Duration::from_secs(10), waited).await;
+        assert!(result.expect("still waiting for the stuck task").is_ok());
+    }
+
+    #[tokio::test]
+    async fn task_failure_during_the_grace_period_is_still_reported() {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async {
+            tokio::task::yield_now().await;
+            failed("metrics pipeline")
+        });
+        let (trigger, shutdown) = shutdown::channel();
+        trigger.trigger();
+        let result = wait_for_tasks(tasks, shutdown, Duration::from_secs(10)).await;
+        assert!(result.is_err());
     }
 }

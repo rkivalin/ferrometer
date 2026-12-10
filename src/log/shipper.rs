@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use tokio::signal;
 use tokio::time::Instant;
 
 use crate::error::{Error, Result};
 use crate::log::sink::Sink;
 use crate::log::source::{Batch, LogEntry, Source};
+use crate::shutdown::Shutdown;
 
 /// Drives one Source → Sink pair. The source internally decides when a
 /// batch is "ready" (size limit reached or debounce window elapsed since
@@ -31,6 +31,11 @@ use crate::log::source::{Batch, LogEntry, Source};
 /// and retried after the same backoff. The shipper never gives up on its
 /// own, since one that has returned ships nothing until the process
 /// restarts.
+///
+/// A shutdown request stops the shipper wherever it is waiting — on the
+/// source, the sink or a backoff — without waiting for a request in flight:
+/// its batch is not acked and is shipped again after the restart. The source
+/// is closed on the way out.
 ///
 /// No ring buffer — the underlying log store (e.g. journald) is the
 /// durable buffer. During a sink outage memory stays flat; on recovery
@@ -60,8 +65,8 @@ impl Shipper {
         }
     }
 
-    pub async fn run(mut self) -> Result<()> {
-        let mut shutdown = std::pin::pin!(signal::ctrl_c());
+    pub async fn run(mut self, shutdown: Shutdown) -> Result<()> {
+        let mut shutdown = std::pin::pin!(shutdown.requested());
         let mut progress = Progress::default();
 
         tracing::info!(
@@ -200,6 +205,7 @@ impl Shipper {
             }
         }
 
+        self.source.close().await;
         tracing::info!(
             source = self.source.name(),
             sink = self.sink.name(),
@@ -319,7 +325,7 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
@@ -328,6 +334,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
+    use crate::shutdown;
 
     fn entry(msg: &str) -> LogEntry {
         LogEntry {
@@ -353,15 +360,19 @@ mod tests {
         acks: usize,
     }
 
-    /// Serves a fixed list of batches, then reports exhaustion. Emulates the
+    /// Serves a fixed list of batches, then reports exhaustion — or, if
+    /// `tailing`, waits for more forever, as journald does. Emulates the
     /// real contract: peek returns the same batch until ack, and a failed
     /// call changes nothing.
+    #[derive(Default)]
     struct MockSource {
         batches: Vec<Arc<Batch>>,
         next: usize,
         in_flight: Option<Arc<Batch>>,
         acks: Rc<RefCell<Vec<String>>>,
         faults: SourceFaults,
+        tailing: bool,
+        closes: Rc<Cell<usize>>,
     }
 
     #[async_trait(?Send)]
@@ -375,6 +386,9 @@ mod tests {
                 return Ok(Some(b.clone()));
             }
             let Some(b) = self.batches.get(self.next) else {
+                if self.tailing {
+                    std::future::pending::<()>().await;
+                }
                 return Ok(None);
             };
             self.next += 1;
@@ -389,6 +403,9 @@ mod tests {
             self.acks.borrow_mut().push(cursor.clone());
             self.in_flight = None;
             Ok(())
+        }
+        async fn close(&mut self) {
+            self.closes.set(self.closes.get() + 1);
         }
         fn name(&self) -> &str {
             "mock-source"
@@ -448,10 +465,9 @@ mod tests {
         let attempts = Arc::new(Mutex::new(0));
         let source = MockSource {
             batches: batches.into_iter().map(Arc::new).collect(),
-            next: 0,
-            in_flight: None,
             acks: acks.clone(),
             faults,
+            ..Default::default()
         };
         let sink = MockSink {
             max_entries,
@@ -459,19 +475,65 @@ mod tests {
             sends: sends.clone(),
             attempts: attempts.clone(),
         };
-        let shipper = Shipper::new(
-            Box::new(source),
-            Box::new(sink),
-            Duration::from_millis(1),
-            Duration::from_millis(1),
-        );
+        // The source runs dry and ends the shipper; shutdown is never
+        // requested.
+        let (_trigger, shutdown) = shutdown::channel();
         tokio::task::LocalSet::new()
-            .run_until(async { shipper.run().await.unwrap() })
+            .run_until(async { shipper(source, sink).run(shutdown).await.unwrap() })
             .await;
         let sends = sends.lock().unwrap().clone();
         let acks = acks.borrow().clone();
         let attempts = *attempts.lock().unwrap();
         (sends, acks, attempts)
+    }
+
+    fn shipper(source: MockSource, sink: MockSink) -> Shipper {
+        Shipper::new(
+            Box::new(source),
+            Box::new(sink),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        )
+    }
+
+    /// Run a shipper over a tailing source until shutdown is requested, a
+    /// little after it has had time to ship `batches` and go idle. Returns
+    /// the sends, the acks and how often the source was closed.
+    async fn run_until_shutdown(
+        batches: Vec<Batch>,
+        faults: SourceFaults,
+    ) -> (Vec<Vec<String>>, Vec<String>, usize) {
+        let acks = Rc::new(RefCell::new(Vec::new()));
+        let closes = Rc::new(Cell::new(0));
+        let sends = Arc::new(Mutex::new(Vec::new()));
+        let source = MockSource {
+            batches: batches.into_iter().map(Arc::new).collect(),
+            acks: acks.clone(),
+            faults,
+            tailing: true,
+            closes: closes.clone(),
+            ..Default::default()
+        };
+        let sink = MockSink {
+            max_entries: 100,
+            max_line: 100,
+            sends: sends.clone(),
+            attempts: Arc::default(),
+        };
+        let (trigger, shutdown) = shutdown::channel();
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            trigger.trigger();
+        };
+        let run =
+            tokio::time::timeout(Duration::from_secs(10), shipper(source, sink).run(shutdown));
+        let (result, ()) = tokio::join!(run, stop);
+        result
+            .expect("shipper did not stop on the shutdown request")
+            .unwrap();
+        let sends = sends.lock().unwrap().clone();
+        let acks = acks.borrow().clone();
+        (sends, acks, closes.get())
     }
 
     #[tokio::test]
@@ -577,6 +639,47 @@ mod tests {
         assert_eq!(sends, vec![vec!["a", "b"], vec!["c", "d"]]);
         assert_eq!(acks, vec!["c1"]);
         assert_eq!(attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_shipper_waiting_for_entries_and_closes_the_source() {
+        let (sends, acks, closes) =
+            run_until_shutdown(vec![batch(&["a", "b"], "c1")], SourceFaults::default()).await;
+        assert_eq!(sends, vec![vec!["a", "b"]]);
+        assert_eq!(acks, vec!["c1"]);
+        assert_eq!(closes, 1);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_shipper_that_is_backing_off() {
+        // The source never recovers, so the shipper alternates between a
+        // failing read and its backoff for as long as it runs.
+        let faults = SourceFaults {
+            peeks: usize::MAX,
+            acks: 0,
+        };
+        let (sends, acks, closes) = run_until_shutdown(vec![batch(&["a"], "c1")], faults).await;
+        assert!(sends.is_empty());
+        assert!(acks.is_empty());
+        assert_eq!(closes, 1);
+    }
+
+    #[tokio::test]
+    async fn exhausted_source_is_closed_too() {
+        let closes = Rc::new(Cell::new(0));
+        let source = MockSource {
+            closes: closes.clone(),
+            ..Default::default()
+        };
+        let sink = MockSink {
+            max_entries: 100,
+            max_line: 100,
+            sends: Arc::default(),
+            attempts: Arc::default(),
+        };
+        let (_trigger, shutdown) = shutdown::channel();
+        shipper(source, sink).run(shutdown).await.unwrap();
+        assert_eq!(closes.get(), 1);
     }
 
     #[test]

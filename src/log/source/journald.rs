@@ -467,6 +467,23 @@ impl Source for JournaldSource {
         Ok(())
     }
 
+    async fn close(&mut self) {
+        if !self.cursor_file.dirty {
+            return;
+        }
+        if let Some(cursor) = &self.last_acked {
+            self.cursor_file.persist(&self.name, cursor);
+        }
+        if self.cursor_file.dirty {
+            tracing::warn!(
+                source = self.name,
+                path = %self.cursor_file.path.display(),
+                "journald: cursor file is still behind at shutdown; the next start re-sends \
+                 the entries shipped since it was last written"
+            );
+        }
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

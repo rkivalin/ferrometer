@@ -104,6 +104,14 @@ pub trait Source {
     /// same batch from `peek_batch` and retries the ack without re-sending.
     async fn ack(&mut self, cursor: &Cursor) -> Result<()>;
 
+    /// Called once by the shipper as it stops, after its last `peek_batch`
+    /// or `ack`. A source whose persisted position can be behind the acked
+    /// one (journald after a failed cursor write) makes a last attempt to
+    /// bring it up to date here, so the next start re-sends no more than it
+    /// has to. Must not take long: on shutdown it runs inside the grace
+    /// period the whole process has to stop in.
+    async fn close(&mut self) {}
+
     fn name(&self) -> &str;
 }
 

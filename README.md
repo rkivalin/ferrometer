@@ -243,6 +243,12 @@ password-file = "${env:CREDENTIALS_DIRECTORY}/otlp-password"
 
 Repeat for additional secrets (Loki password, bearer tokens, mTLS keys, etc.).
 
+### Stopping
+
+SIGTERM (what `systemctl stop` and `restart` send) and SIGINT (Ctrl-C) both shut ferrometer down gracefully. Metrics collected but not yet sent, and anything a forwarder still has buffered, get one final send attempt. Log shippers stop where they are: a batch that has not been acked is shipped again after the restart, and the journald source makes a last attempt at a cursor file write that failed earlier.
+
+Against healthy endpoints this takes milliseconds. Against one that has stopped answering, a forwarder can spend its request `timeout` twice — on the request in flight, then on the final attempt — so 45s after the signal ferrometer stops waiting and exits anyway, with a `warn`. That is inside systemd's default `TimeoutStopSec` of 90s; the shipped unit needs neither a `KillSignal` nor a stop timeout of its own.
+
 ## Building from source
 
 ```sh
