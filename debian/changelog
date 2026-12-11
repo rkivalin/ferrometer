@@ -23,6 +23,11 @@ ferrometer (0.6.0-1) unstable; urgency=low
   * Shutdown is bounded: 45s after the signal ferrometer exits even if a
     forwarder is still waiting on an endpoint that has stopped answering,
     well inside systemd's default TimeoutStopSec of 90s.
+  * Fix: a start with a saved cursor whose entry was no longer in the
+    journal (a restart after an outage longer than the journal's retention)
+    skipped the oldest entry still available and logged nothing about the
+    gap. The journald source now resumes with that entry and warns that the
+    saved cursor is gone.
 
  -- Roman Kivalin <roman@shl.dev>  Sat, 29 Aug 2026 00:00:00 +0000
 

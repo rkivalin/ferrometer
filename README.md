@@ -129,6 +129,8 @@ Each `[logs.shippers.<name>]` entry pairs one source with one sink. The journald
 
 A cursor file that cannot be written (full disk, I/O error) does not stop shipping: the cursor advances in memory and the write is retried on every ack, and every 30s while the journal is quiet. A restart before it succeeds re-sends the entries shipped since. Failed journal reads are retried with the same backoff as failed sends.
 
+If the entry the saved cursor names is no longer in the journal on start — ferrometer was down for longer than the journal retains — shipping resumes with the oldest entry still there, and a `warn` records that whatever was logged in between is lost.
+
 ```toml
 [logs.shippers.journal]
 

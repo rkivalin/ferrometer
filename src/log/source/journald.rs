@@ -133,6 +133,28 @@ impl JournaldSource {
                         .next()
                         .map_err(|e| Error::Source(format!("next after seek: {e}")))?;
                     tracing::debug!(advanced, "journald: advanced past saved cursor");
+                    // seek_cursor does not fail when the saved entry has been
+                    // rotated out of the journal: it seeks to the closest
+                    // position, and next() has then landed on the entry
+                    // after the gap, which was never shipped. Seek again
+                    // without stepping, so that entry is read rather than
+                    // passed over as if it were the saved one.
+                    let saved_entry_gone = advanced > 0
+                        && !self
+                            .journal
+                            .test_cursor(cursor.as_str())
+                            .map_err(|e| Error::Source(format!("test_cursor: {e}")))?;
+                    if saved_entry_gone {
+                        self.journal
+                            .seek_cursor(cursor.as_str())
+                            .map_err(|e| Error::Source(format!("seek_cursor: {e}")))?;
+                        tracing::warn!(
+                            source = self.name,
+                            cursor = %cursor,
+                            "journald: saved cursor is no longer in the journal, resuming with \
+                             the oldest entry after it; anything logged in between is lost"
+                        );
+                    }
                 }
             }
             None => {
@@ -540,5 +562,74 @@ mod tests {
         assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c3"));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Cursors of the two oldest entries in the journal the source reads, or
+    /// `None` where there is no journal to read (build chroots, containers).
+    fn two_oldest_cursors() -> Option<(Cursor, Cursor)> {
+        let mut journal = OpenOptions::default()
+            .system(true)
+            .local_only(true)
+            .open()
+            .ok()?;
+        journal.seek_head().ok()?;
+        let mut next_cursor = || match journal.next() {
+            Ok(1..) => journal.cursor().ok(),
+            _ => None,
+        };
+        Some((next_cursor()?, next_cursor()?))
+    }
+
+    /// The cursor an entry directly before `cursor` would have had: same
+    /// journal, sequence number one lower.
+    fn cursor_before(cursor: &str) -> Cursor {
+        let fields: Vec<String> = cursor
+            .split(';')
+            .map(|field| match field.strip_prefix("i=") {
+                Some(seqnum) => format!("i={:x}", u64::from_str_radix(seqnum, 16).unwrap() - 1),
+                None => field.to_string(),
+            })
+            .collect();
+        fields.join(";")
+    }
+
+    /// The cursor of the first entry a source hands out when it starts with
+    /// `saved` as its saved cursor.
+    async fn first_shipped_after(saved: &str) -> Cursor {
+        let config = JournaldSourceConfig {
+            batch_size: 1,
+            batch_max_bytes: 0,
+            batch_wait: Duration::ZERO,
+            // Never written: nothing is acked.
+            cursor_file: std::env::temp_dir().join("ferrometer-journald-test-unused.cursor"),
+            runtime_only: false,
+            labels: BTreeMap::new(),
+            static_labels: BTreeMap::new(),
+            metadata: BTreeMap::new(),
+        };
+        let mut source = JournaldSource::new("test", &config, BTreeMap::new()).unwrap();
+        source.last_acked = Some(saved.to_string());
+        let batch = source.peek_batch().await.unwrap().unwrap();
+        batch.end_cursor.clone()
+    }
+
+    #[tokio::test]
+    async fn saved_cursor_still_in_journal_resumes_with_the_entry_after_it() {
+        let Some((oldest, second)) = two_oldest_cursors() else {
+            eprintln!("skipped: no readable system journal");
+            return;
+        };
+        assert_eq!(first_shipped_after(&oldest).await, second);
+    }
+
+    #[tokio::test]
+    async fn saved_cursor_gone_from_journal_resumes_with_the_closest_entry() {
+        let Some((oldest, _)) = two_oldest_cursors() else {
+            eprintln!("skipped: no readable system journal");
+            return;
+        };
+        // An entry from just before the oldest one left: rotated out.
+        let gone = cursor_before(&oldest);
+        assert_eq!(first_shipped_after(&gone).await, oldest);
     }
 }

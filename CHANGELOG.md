@@ -16,6 +16,7 @@
   - The stop shows in the journal — `received shutdown signal` (now with the signal's name), `log shipper stopped`, `shutdown complete` — so a clean stop can be told from a kill, and the process exits 0.
   - On its way out the journald source makes one more attempt at an overdue cursor file write (see above), so a stop after a failed write re-sends no more than it has to. `warn` if the file is still behind.
   - Shutdown is bounded. A forwarder first finishes the request it has in flight and then makes its final attempt, each up to its `timeout` (default 30s) against an endpoint that has stopped answering; 45s after the signal ferrometer logs a `warn` and exits anyway, half of systemd's default `TimeoutStopSec`. It also no longer waits on exit for a blocking call that is stuck, such as `statvfs` on a dead mount.
+- A start with a saved cursor whose entry was no longer in the journal — any restart after an outage longer than the journal's retention — skipped an entry: the journald source resumed from the second-oldest entry still available, never shipped the oldest one, and logged nothing about the gap. It now resumes with the oldest available entry and logs a `warn` that the saved cursor is gone and whatever was logged in between is lost.
 
 ### Changes
 
