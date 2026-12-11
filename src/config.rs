@@ -7,6 +7,7 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub instance: InstanceConfig,
     #[serde(default)]
@@ -16,6 +17,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstanceConfig {
     pub name: String,
 }
@@ -148,7 +150,29 @@ impl AuthConfig {
     }
 }
 
+/// Stands in for `deny_unknown_fields` on the structs that flatten auth/TLS,
+/// where serde does not support the attribute. Flattened in as the last
+/// field, it is offered the keys no other field has claimed and fails if
+/// there are any.
+#[derive(Debug, Clone, Copy, Default)]
+struct DenyUnknownFields;
+
+impl<'de> Deserialize<'de> for DenyUnknownFields {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let unclaimed =
+            std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(deserializer)?;
+        match unclaimed.keys().next() {
+            Some(key) => Err(serde::de::Error::custom(format!("unknown field `{key}`"))),
+            None => Ok(Self),
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetricsConfig {
     #[serde(default)]
     pub collectors: HashMap<String, CollectorConfig>,
@@ -158,14 +182,14 @@ pub struct MetricsConfig {
 
 // Logs: shippers map, each entry pairs one source with one sink.
 #[derive(Debug, Default, Clone, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct LogsConfig {
     #[serde(default)]
     pub shippers: HashMap<String, ShipperConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 #[allow(dead_code)] // Fields consumed only when log features are compiled.
 pub struct ShipperConfig {
     pub source: LogSourceConfig,
@@ -202,7 +226,7 @@ pub enum LogSourceConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 #[allow(dead_code)] // Fields are read only with log-source-journald-systemd feature.
 pub struct JournaldSourceConfig {
     #[serde(default = "default_journald_batch_size")]
@@ -256,6 +280,8 @@ pub struct LokiSinkConfig {
     pub auth: AuthConfig,
     #[serde(flatten)]
     pub tls: TlsConfig,
+    #[serde(flatten)]
+    _unknown: DenyUnknownFields,
 }
 
 fn default_journald_batch_size() -> usize {
@@ -344,6 +370,8 @@ pub struct PrometheusCollectorConfig {
     /// here (though an explicit entry here would win).
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
+    #[serde(flatten)]
+    _unknown: DenyUnknownFields,
 }
 
 fn default_prometheus_scrape_timeout() -> Duration {
@@ -355,7 +383,7 @@ fn default_prometheus_max_runtime() -> Duration {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct UnixCollectorConfig {
     #[serde(
         deserialize_with = "deserialize_duration",
@@ -445,6 +473,8 @@ pub struct OtlphttpForwarderConfig {
     /// `${env:VAR}`) resolved at config load time.
     #[serde(default)]
     pub resource_attributes: std::collections::BTreeMap<String, String>,
+    #[serde(flatten)]
+    _unknown: DenyUnknownFields,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -865,5 +895,102 @@ mod tests {
         assert!(parse_byte_size("M").is_err());
         assert!(parse_byte_size("1T").is_err());
         assert!(parse_byte_size("1.5M").is_err());
+    }
+
+    /// Every table the config has, with auth and TLS keys on each struct
+    /// that flattens them.
+    const FULL: &str = r#"
+[instance]
+name = "myhost"
+
+[metrics.collectors.system]
+type = "unix"
+interval = "15s"
+
+[metrics.collectors.haproxy]
+type = "prometheus"
+url = "http://127.0.0.1:9021/metrics"
+username = "scraper"
+password = "secret"
+ca-cert-file = "/etc/ferrometer/ca.pem"
+
+[metrics.collectors.haproxy.static-labels]
+job = "haproxy"
+
+[metrics.forwarders.victoriametrics]
+type = "otlphttp"
+endpoint = "http://metrics.example.com:8428/opentelemetry"
+bearer-token = "token"
+client-cert-file = "/etc/ferrometer/client.pem"
+timeout = "30s"
+
+[logs.shippers.journal]
+backoff-max = "5m"
+
+[logs.shippers.journal.source]
+type = "journald"
+batch-size = 1000
+
+[logs.shippers.journal.sink]
+type = "loki"
+endpoint = "http://loki.example.com:3100"
+authorization = "Bearer token"
+client-key-file = "/etc/ferrometer/client.key"
+"#;
+
+    #[test]
+    fn known_keys_are_accepted() {
+        let config: Config = toml::from_str(FULL).unwrap();
+
+        // The flattened auth/TLS keys still reach their structs.
+        let CollectorConfig::Prometheus(prometheus) = &config.metrics.collectors["haproxy"] else {
+            panic!("haproxy is not a prometheus collector");
+        };
+        assert_eq!(prometheus.auth.username.as_deref(), Some("scraper"));
+        assert!(prometheus.tls.ca_cert_file.is_some());
+        let ForwarderConfig::Otlphttp(otlphttp) = &config.metrics.forwarders["victoriametrics"];
+        assert_eq!(otlphttp.auth.bearer_token.as_deref(), Some("token"));
+        assert!(otlphttp.tls.client_cert_file.is_some());
+        let LogSinkConfig::Loki(loki) = &config.logs.shippers["journal"].sink;
+        assert_eq!(loki.auth.authorization.as_deref(), Some("Bearer token"));
+        assert!(loki.tls.client_key_file.is_some());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        // (line of FULL to put the stray key after, the stray key)
+        let cases = [
+            // Top of the file: a key outside any table.
+            ("", "interval"),
+            ("[instance]", "nmae"),
+            ("[metrics.collectors.system]", "intervall"),
+            ("[metrics.collectors.haproxy]", "usrname"),
+            ("[metrics.forwarders.victoriametrics]", "time-out"),
+            // The misplacement that went unnoticed: a source key one table up.
+            ("[logs.shippers.journal]", "batch-max-bytes"),
+            ("[logs.shippers.journal.source]", "batch-sise"),
+            ("[logs.shippers.journal.sink]", "client-key"),
+        ];
+        for (after, stray) in cases {
+            assert!(FULL.contains(after));
+            let text = FULL.replacen(after, &format!("{after}\n{stray} = \"1s\""), 1);
+            let err = toml::from_str::<Config>(&text).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("unknown field `{stray}`")),
+                "`{stray}` after `{after}`: {err}"
+            );
+        }
+
+        for table in ["bogus", "metrics.bogus", "logs.bogus"] {
+            let text = format!("{FULL}\n[{table}]\n");
+            let err = toml::from_str::<Config>(&text).unwrap_err().to_string();
+            assert!(err.contains("unknown field `bogus`"), "[{table}]: {err}");
+        }
+    }
+
+    /// The packages install it as the default config.
+    #[test]
+    fn example_config_has_no_unknown_keys() {
+        toml::from_str::<Config>(include_str!("../examples/config.toml")).unwrap();
     }
 }

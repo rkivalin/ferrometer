@@ -28,6 +28,10 @@ ferrometer (0.6.0-1) unstable; urgency=low
     skipped the oldest entry still available and logged nothing about the
     gap. The journald source now resumes with that entry and warns that the
     saved cursor is gone.
+  * Unknown config keys are rejected instead of silently ignored: a
+    misspelled key, or one in the wrong table, now fails `ferrometer run`
+    and `ferrometer validate` with "unknown field". A config that carries
+    such a key and started before no longer starts.
 
  -- Roman Kivalin <roman@shl.dev>  Sat, 29 Aug 2026 00:00:00 +0000
 

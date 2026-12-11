@@ -20,6 +20,8 @@
 
 ### Changes
 
+- Unknown config keys are rejected instead of silently ignored. A misspelled key, or one in the wrong table — `batch-max-bytes` under `[logs.shippers.<name>]` rather than `[logs.shippers.<name>.source]` — used to leave the option at its default without a word. `ferrometer run` and `ferrometer validate` now fail with `unknown field`, naming the key and where it is. **A config that carries such a key and started before no longer starts.**
+
 ## 0.5.0 (2026-08-29)
 
 ### Features

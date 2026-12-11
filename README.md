@@ -66,7 +66,7 @@ If installed from a package, just `systemctl enable --now ferrometer`.
 
 ## Configuration
 
-[examples/config.toml](examples/config.toml) is the full reference. The sections below cover the parts most users care about; every field shown is optional unless noted.
+[examples/config.toml](examples/config.toml) is the full reference. The sections below cover the parts most users care about; every field shown is optional unless noted. A key ferrometer does not know — misspelled, or in the wrong table — fails at config load rather than being ignored.
 
 ### Metrics
 
