@@ -1,0 +1,62 @@
+# The .deb and Arch packages of a release. The Dockerfile builds them with
+# nFPM, with ARCH, FERROMETER_VERSION, GLIBC, the newest version of glibc
+# that the binary needs, and LIBSYSTEMD, the newest version of libsystemd's
+# interface that it needs, in the environment.
+
+name: ferrometer
+arch: ${ARCH}
+platform: linux
+version: ${FERROMETER_VERSION}
+version_schema: none
+release: 1
+section: admin
+priority: optional
+maintainer: Roman Kivalin <roman@shl.dev>
+description: Telemetry collector that sends host and Prometheus metrics over OTLP/HTTP and the systemd journal to Loki
+homepage: https://github.com/rkivalin/ferrometer
+license: MIT
+
+contents:
+  - src: out/ferrometer
+    dst: /usr/bin/ferrometer
+    file_info:
+      mode: 0755
+  - src: examples/ferrometer.service
+    dst: /usr/lib/systemd/system/ferrometer.service
+    file_info:
+      mode: 0644
+  - src: examples/config.toml
+    dst: /etc/ferrometer/config.toml
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/ferrometer/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/ferrometer/LICENSE
+    packager: archlinux
+    file_info:
+      mode: 0644
+
+archlinux:
+  packager: Roman Kivalin <roman@shl.dev>
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC})
+      - libgcc-s1
+      - libsystemd0 (>= ${LIBSYSTEMD})
+      - init-system-helpers (>= 1.54~)
+    scripts:
+      postinstall: release/deb/postinst
+      preremove: release/deb/prerm
+      postremove: release/deb/postrm
+  archlinux:
+    depends:
+      - glibc
+      - libgcc
+      - systemd-libs

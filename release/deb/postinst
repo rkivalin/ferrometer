@@ -1,0 +1,24 @@
+#!/bin/sh
+# Leaves the unit disabled and stopped on a first install, since the
+# configuration needs filling in first, and restarts it after an upgrade if
+# it runs. The same steps as dh_installsystemd --no-enable --no-start
+# --restart-after-upgrade, with its unmask of a unit that an earlier package
+# masked when it was removed.
+set -e
+
+if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
+  if deb-systemd-helper debian-installed ferrometer.service; then
+    deb-systemd-helper unmask ferrometer.service >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled ferrometer.service; then
+      deb-systemd-helper enable ferrometer.service >/dev/null || true
+    fi
+  fi
+  deb-systemd-helper update-state ferrometer.service >/dev/null || true
+
+  if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+    if [ -n "$2" ]; then
+      deb-systemd-invoke try-restart ferrometer.service >/dev/null || true
+    fi
+  fi
+fi

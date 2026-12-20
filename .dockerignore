@@ -1,0 +1,12 @@
+# What the Dockerfile builds from, and nothing else.
+*
+!build.rs
+!Cargo.lock
+!Cargo.toml
+!examples
+!LICENSE
+!proto
+!README.md
+!release
+!src
+!tests
