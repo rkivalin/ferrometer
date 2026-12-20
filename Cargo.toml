@@ -4,6 +4,7 @@ version = "0.7.0"
 edition = "2024"
 description = "Lightweight telemetry collector"
 license = "MIT"
+publish = false
 
 [profile.release]
 lto = true
