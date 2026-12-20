@@ -215,7 +215,7 @@ impl Shipper {
     }
 
     /// Ack the in-flight batch and reset split progress. If delivery was
-    /// anything other than one clean request, summarise how it went at info
+    /// anything other than one clean request, summarize how it went at info
     /// so the outcome of a split is visible without debug logging.
     ///
     /// A failed ack leaves `progress` alone: after the backoff the same

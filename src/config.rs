@@ -365,9 +365,7 @@ pub struct PrometheusCollectorConfig {
     pub auth: AuthConfig,
     #[serde(flatten)]
     pub tls: TlsConfig,
-    /// Static labels added to every scraped metric. `instance` is
-    /// auto-injected from [instance.name] and does not need to be listed
-    /// here (though an explicit entry here would win).
+    /// Static labels added to every scraped metric. Nothing is auto-injected.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
     #[serde(flatten)]

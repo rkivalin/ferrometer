@@ -56,7 +56,6 @@ prometheus-parse = { version = "0.2", optional = true }
 
 # OTLP HTTP forwarder
 prost = { version = "0.14", optional = true }
-prost-types = { version = "0.14", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 futures-util = { version = "0.3", optional = true }
@@ -68,6 +67,7 @@ async-compression = { version = "0.4", features = ["tokio", "gzip"], optional = 
 systemd = { version = "0.10", optional = true }
 
 # Log sink: Loki
+prost-types = { version = "0.14", optional = true }
 snap = { version = "1", optional = true }
 
 # Encoding (for basic auth)
