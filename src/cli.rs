@@ -3,7 +3,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "ferrometer", about = "Lightweight telemetry collector")]
+#[command(
+    name = "ferrometer",
+    version = crate::VERSION,
+    about = "Lightweight telemetry collector"
+)]
 pub struct Cli {
     /// Config file path
     #[arg(
@@ -29,4 +33,25 @@ pub enum Command {
 
     /// Validate configuration file
     Validate,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    #[test]
+    fn version_flags_print_the_version() {
+        for flag in ["--version", "-V"] {
+            let Err(error) = Cli::try_parse_from(["ferrometer", flag]) else {
+                panic!("{flag} parsed as a command");
+            };
+            assert_eq!(error.kind(), ErrorKind::DisplayVersion);
+            assert_eq!(
+                error.to_string(),
+                format!("ferrometer {}\n", crate::VERSION)
+            );
+        }
+    }
 }

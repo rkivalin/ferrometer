@@ -33,6 +33,14 @@ use tracing_subscriber::EnvFilter;
 use cli::{Cli, Command};
 use shutdown::Shutdown;
 
+/// The version of this build: the release version, such as `1.240`, that the
+/// build is given as `FERROMETER_VERSION`, or the version in `Cargo.toml` for
+/// a build without it.
+const VERSION: &str = match option_env!("FERROMETER_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// How long the tasks get to wind down after a shutdown request before the
 /// process exits without them. The slow part is the metrics flush: a
 /// forwarder finishes the request it has in flight and then makes its final
@@ -241,6 +249,13 @@ mod tests {
 
     fn failed(name: &str) -> TaskResult {
         (name.to_string(), Err(error::Error::Config("boom".into())))
+    }
+
+    #[test]
+    fn version_falls_back_to_the_package_version() {
+        if option_env!("FERROMETER_VERSION").is_none_or(str::is_empty) {
+            assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+        }
     }
 
     /// Wait with shutdown never requested.

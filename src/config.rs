@@ -830,7 +830,7 @@ impl Config {
 // Supported forms inside `${...}`:
 //   env:VAR          — value of environment variable VAR
 //   instance.name    — the top-level [instance].name
-//   version          — ferrometer's own version (CARGO_PKG_VERSION)
+//   version          — ferrometer's own version (crate::VERSION)
 //
 // Unknown placeholders and unset env vars are hard errors at load time.
 
@@ -859,7 +859,7 @@ fn resolve_placeholder(inner: &str, instance_name: &str) -> std::result::Result<
     if inner == "instance.name" {
         Ok(instance_name.to_string())
     } else if inner == "version" {
-        Ok(env!("CARGO_PKG_VERSION").to_string())
+        Ok(crate::VERSION.to_string())
     } else if let Some(name) = inner.strip_prefix("env:") {
         std::env::var(name).map_err(|_| {
             format!("${{env:{name}}} referenced but environment variable '{name}' is not set")
@@ -895,6 +895,12 @@ mod tests {
         assert!(parse_byte_size("M").is_err());
         assert!(parse_byte_size("1T").is_err());
         assert!(parse_byte_size("1.5M").is_err());
+    }
+
+    #[test]
+    fn version_placeholder_is_the_build_version() {
+        let value = expand_placeholders("ferrometer/${version}", "myhost").unwrap();
+        assert_eq!(value, format!("ferrometer/{}", crate::VERSION));
     }
 
     /// Every table the config has, with auth and TLS keys on each struct
