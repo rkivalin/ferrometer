@@ -1,0 +1,119 @@
+# Upgrading
+
+## Versions
+
+A version of ferrometer is `1.N`, where N counts the commits of
+ferrometer, so versions only go up, though not one by one. The number makes
+no promise: any release may ask something of an operator, and
+[What an upgrade asks](#what-an-upgrade-asks) lists what each one asks,
+newest first. A release that isn't listed there asks nothing: installing it
+is the upgrade.
+
+The releases before were numbered `0.1.0` to `0.6.0`.
+
+## Upgrading a host
+
+1. Read what the releases since the one that runs ask, below.
+2. Check the configuration with the new version before it runs. From the
+   archive of the new release, unpacked as in [The
+   binary](install.md#the-binary), `./ferrometer validate` checks
+   `/etc/ferrometer/config.toml` without installing anything.
+3. Install the new release:
+   - Debian and Ubuntu: `sudo apt install ./ferrometer_<version>-1_amd64.deb`,
+     which restarts the unit if it runs. An example configuration that
+     changed doesn't replace the one in `/etc/ferrometer` that was edited:
+     the package manager asks.
+   - Arch Linux: `sudo pacman -U ferrometer-<version>-1-x86_64.pkg.tar.zst`,
+     then `sudo systemctl restart ferrometer`. An edited configuration
+     stays, and an example that changed goes next to it as
+     `config.toml.pacnew`.
+   - The binary: replace `/usr/bin/ferrometer`, then
+     `sudo systemctl restart ferrometer`.
+4. `journalctl -u ferrometer` shows `pipeline started` once the new version
+   runs.
+
+A restart sends the metrics that a forwarder holds, up to a request's
+worth, and the log shippers go on from their cursors
+([Stopping and restarting](production.md#stopping-and-restarting)).
+
+Going back is installing the older version. The cursor files stay valid,
+as they hold the journal's own cursors, but an older version refuses the
+settings that it doesn't know.
+
+## What an upgrade asks
+
+### The first 1.x release
+
+The release after `0.6.0` is the first of the versions `1.N`:
+
+- **Signed releases.** `SHA256SUMS` comes with its signature,
+  `SHA256SUMS.asc`, and the tags are signed
+  ([Checking a download](install.md#checking-a-download)).
+- **The archives have new names and more in them.** The `0.x` releases had
+  `ferrometer-amd64.tar.gz` and `ferrometer-arm64.tar.gz`, with the binary
+  alone. From now on they are
+  `ferrometer-<version>-x86_64-linux.tar.gz` and
+  `ferrometer-<version>-aarch64-linux.tar.gz`, with the binary, the unit
+  and the example configuration in a directory of the same name.
+- **Arch Linux on aarch64.** There is a package for it,
+  `ferrometer-<version>-1-aarch64.pkg.tar.zst`, next to the one for
+  x86_64. The `.deb` packages keep their names.
+- **The `.deb` leaves a new unit alone.** A first install neither enables
+  nor starts the unit, where the `0.x` packages did both: enable it once
+  the configuration is filled in
+  ([With systemd](install.md#with-systemd)). An upgrade keeps the unit
+  enabled or disabled as it was, and restarts it only if it runs.
+- **The `.deb` asks about an edited configuration.** The example
+  configuration changed since `0.6.0`, so the package manager asks whether
+  to replace `/etc/ferrometer/config.toml`: keep the one that is there,
+  which is the default answer.
+- **The `.deb` names what it depends on**: glibc 2.34 or later, libgcc and
+  libsystemd, rather than the `systemd` package. Debian 12, Ubuntu 22.04
+  and their successors have them.
+- **`${version}` has the new form.** In a configuration it gives `1.N`,
+  where it gave `0.6.0`: a `service.version` attribute that is set from it
+  changes with the upgrade.
+- **The source has no `PKGBUILD` and no `debian` folder any more**, and no
+  `CHANGELOG.md`: the notes of a release are in its tag and on its page on
+  GitHub. Where `makepkg -si` built the package from a checkout, install
+  the package of the release.
+
+A script that downloads releases by name needs the new names. The
+configuration and the unit file stay as they were.
+
+### 0.6.0
+
+An upgrade from `0.5.0` or older: ferrometer refuses a key that it doesn't
+know, and a key in the wrong table. Such a key used to be ignored, leaving
+its setting at its default. `batch-max-bytes` under
+`[logs.shippers.<name>]` rather than `[logs.shippers.<name>.source]` is
+one. Now `ferrometer run` and `ferrometer validate` stop with `unknown
+field`, which names the key and its table. Check the configuration with the
+new version first, and move or remove each key that it names. A key that
+moves to its table takes effect, which can change what ferrometer does.
+
+### 0.5.0
+
+An upgrade from `0.4.0` or older: two sub-collectors of the system
+collector are new, and on by default: `md`, for software RAID, and `hwmon`,
+for sensors ([The system collector](metrics.md#the-system-collector)). A
+host with many sensors gives many more series: a `coretemp` chip of a
+processor with many cores is over a hundred on its own. To keep them out,
+list the others in
+[`collectors`](configuration.md#metricscollectorsnamecollectors), or keep
+the chips that matter with
+[`hwmon-chips`](configuration.md#metricscollectorsnamehwmon-chips).
+
+### 0.3.0
+
+An upgrade from `0.2.0` or older:
+
+- **Certificates.** ferrometer checks the certificates of `https` endpoints
+  against those that the system trusts, rather than against a set built
+  into it. An endpoint whose authority the system doesn't trust fails: add
+  the authority to the system's, or name it in the `ca-cert-file` of the
+  endpoint ([TLS](production.md#tls)).
+- **Filesystems.** A device that is mounted several times, as with bind
+  mounts, is reported once, and the series of its other mount points stop.
+  [`filesystem-dedupe-devices = false`](configuration.md#metricscollectorsnamefilesystem-dedupe-devices)
+  reports each mount point, as before.
