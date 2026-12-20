@@ -65,7 +65,7 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 #
 # [metrics.collectors.haproxy]
 # type = "prometheus"
-# url = "http://127.0.0.1:9021/metrics"
+# url = "http://127.0.0.1:8405/metrics"
 # interval = "15s"
 # scrape-timeout = "10s"
 # max-runtime = "15s"

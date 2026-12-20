@@ -911,7 +911,7 @@ interval = "15s"
 
 [metrics.collectors.haproxy]
 type = "prometheus"
-url = "http://127.0.0.1:9021/metrics"
+url = "http://127.0.0.1:8405/metrics"
 username = "scraper"
 password = "secret"
 ca-cert-file = "/etc/ferrometer/ca.pem"

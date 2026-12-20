@@ -116,7 +116,7 @@ Every tick also emits the synthetic scrape-health series Prometheus itself would
 ```toml
 [metrics.collectors.haproxy]
 type = "prometheus"
-url = "http://127.0.0.1:9021/metrics"
+url = "http://127.0.0.1:8405/metrics"
 interval = "15s"
 
 [metrics.collectors.haproxy.static-labels]
