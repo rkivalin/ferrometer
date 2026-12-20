@@ -3,11 +3,11 @@
 ## Versions
 
 A version of ferrometer is `1.N`, where N counts the commits of
-ferrometer, so versions only go up, though not one by one. The number makes
-no promise: any release may ask something of an operator, and
-[What an upgrade asks](#what-an-upgrade-asks) lists what each one asks,
-newest first. A release that isn't listed there asks nothing: installing it
-is the upgrade.
+ferrometer, so versions only go up, though not one by one. The first number
+goes up only when a host can't upgrade without changing its setup, such as
+a setting that is renamed. [What an upgrade asks](#what-an-upgrade-asks)
+lists what each release asks of an operator, newest first. A release that
+isn't listed there asks nothing: installing it is the upgrade.
 
 The releases before were numbered `0.1.0` to `0.6.0`.
 
