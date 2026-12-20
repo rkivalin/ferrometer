@@ -115,12 +115,13 @@ cargo test --locked
 ```
 
 The tests of the journal source read the journal of the host, and pass
-without checking anything where there is none. `src/config.rs` has the
-settings, `src/pipeline.rs` runs the collectors of `src/collector/` and
-hands their metrics to the forwarders of `src/forwarder/`, and `src/log/`
-has the log shippers, with the journal source and the Loki sink.
-`examples/` holds the unit and the configuration that the packages
-install.
+without checking anything where there is none. [AGENTS.md](AGENTS.md)
+describes the layout of the code and how to build, try and test it.
+
+## Security
+
+Report a vulnerability in private, as [SECURITY.md](SECURITY.md) says. Only
+the newest release gets fixes.
 
 ## License
 
