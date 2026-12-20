@@ -85,7 +85,7 @@ async fn run() -> anyhow::Result<()> {
     };
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter));
     if journal_log::under_journald() {
-        // stderr goes to the journal — drop our timestamps + colors and let
+        // stdout goes to the journal — drop our timestamps + colors and let
         // journald see priorities via the syslog `<N>` prefix.
         tracing_subscriber::fmt()
             .with_env_filter(env_filter)

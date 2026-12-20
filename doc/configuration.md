@@ -626,6 +626,6 @@ events are logged, as a level and levels for modules:
 `RUST_LOG=ferrometer=debug` is the same as `-v`, and
 `RUST_LOG=ferrometer=info,ferrometer::collector::prometheus=debug` adds
 the details of the scrapers alone. When systemd sets `JOURNAL_STREAM`, as
-it does for a service whose standard error goes to the journal, ferrometer
+it does for a service whose standard output goes to the journal, ferrometer
 writes its log for the journal ([ferrometer's own
 log](production.md#ferrometers-own-log)).

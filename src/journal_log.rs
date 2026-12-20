@@ -1,6 +1,6 @@
 //! `tracing-subscriber` event formatter that emits lines in the syslog-style
-//! `<N>` priority-prefix form journald parses out of stderr (see `sd-daemon(3)`,
-//! "Logging" section). Used when `JOURNAL_STREAM` is set, i.e. when our stderr
+//! `<N>` priority-prefix form journald parses out of stdout (see `sd-daemon(3)`,
+//! "Logging" section). Used when `JOURNAL_STREAM` is set, i.e. when our stdout
 //! is hooked up to the journal.
 //!
 //! Without this, every line would land in the journal at PRIORITY=info and
@@ -40,7 +40,7 @@ where
     }
 }
 
-/// True when systemd has hooked our stderr to the journal. The variable
+/// True when systemd has hooked our stdout to the journal. The variable
 /// holds `<dev>:<inode>` of the stream and is documented in systemd.exec(5).
 pub fn under_journald() -> bool {
     std::env::var_os("JOURNAL_STREAM").is_some()

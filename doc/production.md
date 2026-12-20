@@ -266,13 +266,13 @@ logs it and tries again.
 
 ## ferrometer's own log
 
-ferrometer logs to standard error, which the journal keeps under systemd:
+ferrometer logs to standard output, which the journal keeps under systemd:
 
 ```sh
 journalctl -u ferrometer
 ```
 
-When systemd connects its standard error to the journal, which it says in
+When systemd connects its standard output to the journal, which it says in
 `JOURNAL_STREAM`, ferrometer writes each line with no time of its own and
 with its level as the syslog priority, which the journal takes for the
 entry's own: `error` is `err`, `warn` is `warning`, `info` is `info`, and
