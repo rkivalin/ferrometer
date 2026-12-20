@@ -28,7 +28,6 @@ pub struct InstanceConfig {
 /// used alone or together.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[allow(dead_code)] // Fields read by tls::configure at component build time.
 pub struct TlsConfig {
     /// PEM-encoded client certificate (chain) for mTLS. May also contain
     /// the private key, in which case `client-key-file` can be omitted.
@@ -70,7 +69,6 @@ impl TlsConfig {
 /// one of {basic, bearer, authorization} may be set.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[allow(dead_code)] // Fields read by auth::resolve_header at component build time.
 pub struct AuthConfig {
     pub username: Option<String>,
     pub password: Option<String>,
@@ -190,7 +188,6 @@ pub struct LogsConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-#[allow(dead_code)] // Fields consumed only when log features are compiled.
 pub struct ShipperConfig {
     pub source: LogSourceConfig,
     pub sink: LogSinkConfig,
@@ -220,14 +217,16 @@ fn default_shipper_backoff_max() -> Duration {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
-#[allow(dead_code)] // Inner payloads consumed only when the matching feature is compiled.
 pub enum LogSourceConfig {
     Journald(JournaldSourceConfig),
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-#[allow(dead_code)] // Fields are read only with log-source-journald-systemd feature.
+#[cfg_attr(
+    not(all(feature = "log-source-journald-systemd", feature = "log-sink-loki")),
+    allow(dead_code)
+)]
 pub struct JournaldSourceConfig {
     #[serde(default = "default_journald_batch_size")]
     pub batch_size: usize,
@@ -266,14 +265,16 @@ pub struct JournaldSourceConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
-#[allow(dead_code)] // Inner payloads consumed only when the matching feature is compiled.
 pub enum LogSinkConfig {
     Loki(LokiSinkConfig),
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[allow(dead_code)] // Fields are read only when log-sink-loki feature is enabled.
+#[cfg_attr(
+    not(all(feature = "log-source-journald-systemd", feature = "log-sink-loki")),
+    allow(dead_code)
+)]
 pub struct LokiSinkConfig {
     pub endpoint: String,
     #[serde(flatten)]
@@ -330,7 +331,6 @@ fn default_journald_metadata() -> std::collections::BTreeMap<String, String> {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
-#[allow(dead_code)] // Variants consumed only when the matching feature is compiled.
 pub enum CollectorConfig {
     Unix(UnixCollectorConfig),
     Prometheus(PrometheusCollectorConfig),
@@ -338,7 +338,7 @@ pub enum CollectorConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[allow(dead_code)] // Fields read only with collector-prometheus feature.
+#[cfg_attr(not(feature = "collector-prometheus"), allow(dead_code))]
 pub struct PrometheusCollectorConfig {
     pub url: String,
     #[serde(
@@ -384,6 +384,7 @@ fn default_prometheus_max_runtime() -> Duration {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(not(feature = "collector-unix"), allow(dead_code))]
 pub struct UnixCollectorConfig {
     #[serde(
         deserialize_with = "deserialize_duration",
@@ -443,6 +444,7 @@ pub enum ForwarderConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "forwarder-otlphttp"), allow(dead_code))]
 pub struct OtlphttpForwarderConfig {
     pub endpoint: String,
     #[serde(flatten)]

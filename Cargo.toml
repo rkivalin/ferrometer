@@ -20,10 +20,10 @@ default = [
     "log-sink-loki",
 ]
 collector-unix = ["dep:procfs", "dep:regex", "dep:nix"]
-collector-prometheus = ["dep:reqwest", "dep:rustls", "dep:prometheus-parse"]
-forwarder-otlphttp = ["dep:prost", "dep:prost-types", "dep:reqwest", "dep:rustls", "dep:futures-util", "dep:bytes", "dep:tokio-util", "dep:async-compression"]
+collector-prometheus = ["dep:reqwest", "dep:rustls", "dep:prometheus-parse", "dep:base64"]
+forwarder-otlphttp = ["dep:prost", "dep:reqwest", "dep:rustls", "dep:futures-util", "dep:bytes", "dep:tokio-util", "dep:async-compression", "dep:base64", "dep:prost-build"]
 log-source-journald-systemd = ["dep:systemd"]
-log-sink-loki = ["dep:reqwest", "dep:rustls", "dep:prost", "dep:prost-types", "dep:snap"]
+log-sink-loki = ["dep:reqwest", "dep:rustls", "dep:prost", "dep:prost-types", "dep:snap", "dep:base64"]
 
 [dependencies]
 # CLI
@@ -70,11 +70,11 @@ systemd = { version = "0.10", optional = true }
 snap = { version = "1", optional = true }
 
 # Encoding (for basic auth)
-base64 = "0.22"
+base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
 # Sending signals to the binary under test
 nix = { version = "0.31", features = ["signal"] }
 
 [build-dependencies]
-prost-build = "0.14"
+prost-build = { version = "0.14", optional = true }

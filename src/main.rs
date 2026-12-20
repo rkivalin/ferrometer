@@ -1,7 +1,7 @@
 #[cfg(any(
     feature = "forwarder-otlphttp",
     feature = "collector-prometheus",
-    feature = "log-sink-loki"
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
 ))]
 mod auth;
 mod cli;
@@ -18,7 +18,7 @@ mod signal;
 #[cfg(any(
     feature = "forwarder-otlphttp",
     feature = "collector-prometheus",
-    feature = "log-sink-loki"
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
 ))]
 mod tls;
 
@@ -63,7 +63,7 @@ async fn run() -> anyhow::Result<()> {
     #[cfg(any(
         feature = "forwarder-otlphttp",
         feature = "collector-prometheus",
-        feature = "log-sink-loki"
+        all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
     ))]
     let _ = rustls::crypto::ring::default_provider().install_default();
 

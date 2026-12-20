@@ -1,13 +1,13 @@
-use std::path::PathBuf;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("config error: {0}")]
     Config(String),
 
+    #[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
     #[error("collector error: {0}")]
     Collector(String),
 
+    #[cfg(feature = "forwarder-otlphttp")]
     #[error("forwarder error: {0}")]
     Forwarder(String),
 
@@ -35,16 +35,21 @@ pub enum Error {
     #[error("log sink rejected payload: {0}")]
     SinkRejected(String),
 
+    #[cfg(any(
+        feature = "forwarder-otlphttp",
+        feature = "collector-prometheus",
+        all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+    ))]
     #[error("failed to read {path}: {source}")]
     FileRead {
-        path: PathBuf,
+        path: std::path::PathBuf,
         source: std::io::Error,
     },
 
     #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
     #[error("failed to write {path}: {source}")]
     FileWrite {
-        path: PathBuf,
+        path: std::path::PathBuf,
         source: std::io::Error,
     },
 
