@@ -6,19 +6,22 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "ferrometer",
     version = crate::VERSION,
-    about = "Lightweight telemetry collector"
+    about = "Sends the metrics of a Linux host and of Prometheus endpoints over OTLP/HTTP, and \
+             the host's journal to Loki"
 )]
 pub struct Cli {
-    /// Config file path
+    /// The configuration file
     #[arg(
         short,
         long,
         global = true,
+        value_name = "FILE",
         default_value = "/etc/ferrometer/config.toml"
     )]
     pub config: PathBuf,
 
-    /// Increase verbosity (-v, -vv, -vvv)
+    /// Log more: -v logs ferrometer's events at debug, -vv at trace, -vvv every event.
+    /// RUST_LOG takes its place
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
@@ -28,10 +31,10 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Start collecting and forwarding telemetry
+    /// Collect and send the metrics and the logs until SIGTERM or SIGINT
     Run,
 
-    /// Validate configuration file
+    /// Check the configuration and print what it has, without replacing its placeholders
     Validate,
 }
 
