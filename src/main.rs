@@ -136,7 +136,7 @@ async fn run() -> anyhow::Result<()> {
                 })
                 .await?;
         }
-        Command::Validate => {
+        Command::ConfigCheck => {
             // load_unresolved skips placeholder expansion so admins can
             // validate a config from their shell without STATE_DIRECTORY
             // and CREDENTIALS_DIRECTORY set.

@@ -37,7 +37,7 @@
       {
         "about": "Check the configuration and print what it has, without replacing its placeholders",
         "arguments": [],
-        "name": "validate"
+        "name": "config-check"
       }
     ]
   },
@@ -181,7 +181,7 @@
                         },
                         "batch-size": {
                           "default": 1000,
-                          "description": "The most entries in a batch. It has to be at least `1`: `0` passes `ferrometer validate`, but then nothing is shipped.",
+                          "description": "The most entries in a batch. It has to be at least `1`: `0` passes `ferrometer config-check`, but then nothing is shipped.",
                           "format": "uint",
                           "minimum": 1,
                           "type": "integer"
@@ -331,7 +331,7 @@
                     "interval": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer validate`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "max-runtime": {
@@ -354,7 +354,7 @@
                     },
                     "type": {
                       "const": "unix",
-                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer validate`, and stops `ferrometer run` at its start.",
+                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer config-check`, and stops `ferrometer run` at its start.",
                       "type": "string"
                     }
                   },
@@ -405,7 +405,7 @@
                     "interval": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer validate`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "max-runtime": {
@@ -436,7 +436,7 @@
                     },
                     "type": {
                       "const": "prometheus",
-                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer validate`, and stops `ferrometer run` at its start.",
+                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer config-check`, and stops `ferrometer run` at its start.",
                       "type": "string"
                     },
                     "url": {

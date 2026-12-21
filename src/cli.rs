@@ -35,7 +35,8 @@ pub enum Command {
     Run,
 
     /// Check the configuration and print what it has, without replacing its placeholders
-    Validate,
+    #[command(visible_alias = "validate")]
+    ConfigCheck,
 }
 
 #[cfg(test)]
@@ -55,6 +56,24 @@ mod tests {
                 error.to_string(),
                 format!("ferrometer {}\n", crate::VERSION)
             );
+        }
+    }
+
+    #[test]
+    fn config_check_and_validate_are_the_same_command() {
+        for name in ["config-check", "validate"] {
+            let parsed = Cli::try_parse_from(["ferrometer", name, "--config", "other.toml"]);
+            let cli = parsed.unwrap_or_else(|error| {
+                panic!(
+                    "`ferrometer {name}` has to work: keep `config-check` as the name of \
+                     `Command::ConfigCheck` and `validate` as its alias\n{error}"
+                )
+            });
+            assert!(
+                matches!(cli.command, Command::ConfigCheck),
+                "`ferrometer {name}` has to run `Command::ConfigCheck`"
+            );
+            assert_eq!(cli.config, PathBuf::from("other.toml"));
         }
     }
 }

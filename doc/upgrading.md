@@ -16,7 +16,7 @@ The releases before were numbered `0.1.0` to `0.6.0`.
 1. Read what the releases since the one that runs ask, below.
 2. Check the configuration with the new version before it runs. From the
    archive of the new release, unpacked as in [The
-   binary](install.md#the-binary), `./ferrometer validate` checks
+   binary](install.md#the-binary), `./ferrometer config-check` checks
    `/etc/ferrometer/config.toml` without installing anything.
 3. Install the new release:
    - Debian and Ubuntu: `sudo apt install ./ferrometer_<version>-1_amd64.deb`,
@@ -73,6 +73,8 @@ The release after `0.6.0` is the first of the versions `1.N`:
 - **`${version}` has the new form.** In a configuration it gives `1.N`,
   where it gave `0.6.0`: a `service.version` attribute that is set from it
   changes with the upgrade.
+- **`ferrometer validate` is now `ferrometer config-check`.** There is
+  nothing to do: the old name still works.
 - **The source has no `PKGBUILD` and no `debian` folder any more**, and no
   `CHANGELOG.md`: the notes of a release are in its tag and on its page on
   GitHub. Where `makepkg -si` built the package from a checkout, install

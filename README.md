@@ -86,7 +86,7 @@ endpoint = "http://loki.example.com:3100"
 Check it, then start the unit:
 
 ```sh
-ferrometer validate
+ferrometer config-check
 sudo systemctl enable --now ferrometer
 ```
 

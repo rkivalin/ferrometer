@@ -15,8 +15,9 @@ them in comments and set to their defaults, and the packages install it as
 - A file that a setting names is best given by its full path. A relative
   path is taken from the directory that ferrometer runs in, which is `/`
   under the systemd unit.
-- `ferrometer validate` reads the file and checks it as `ferrometer run`
-  does, but leaves its placeholders as they are ([Placeholders](#placeholders)).
+- `ferrometer config-check` reads the file and checks it as
+  `ferrometer run` does, but leaves its placeholders as they are
+  ([Placeholders](#placeholders)).
 
 A **duration** is a whole number of seconds, minutes or hours: `"30s"`,
 `"5m"`, `"1h"`. Other units, fractions and combinations, such as `"1d"`,
@@ -90,9 +91,9 @@ in an endpoint or a label, `${…}` stays as it is written.
 
 A variable that isn't set, a placeholder that ferrometer doesn't know and
 one without its closing `}` stop `ferrometer run` with an error.
-`ferrometer validate` doesn't replace placeholders, so that a configuration
-can be checked from a shell that lacks the service's environment, and so it
-doesn't find these errors either.
+`ferrometer config-check` doesn't replace placeholders, so that a
+configuration can be checked from a shell that lacks the service's
+environment, and so it doesn't find these errors either.
 
 The systemd unit sets `STATE_DIRECTORY` to `/var/lib/ferrometer`, and
 `CREDENTIALS_DIRECTORY` to the directory of the service's credentials when
@@ -126,13 +127,13 @@ Required. What the collector reads:
   ([Scraping Prometheus endpoints](metrics.md#scraping-prometheus-endpoints)).
 
 Any other type is refused. A type that the build of ferrometer leaves out
-passes `ferrometer validate`, and stops `ferrometer run` at its start
+passes `ferrometer config-check`, and stops `ferrometer run` at its start
 ([Features](install.md#features)).
 
 ### `metrics.collectors.<name>.interval`
 
 How often the collector collects, as a duration. Default: `"15s"`. It has
-to be at least `"1s"`: `"0s"` passes `ferrometer validate`, but
+to be at least `"1s"`: `"0s"` passes `ferrometer config-check`, but
 `ferrometer run` then hangs at its start and doesn't stop on a signal.
 
 A collection that is still running when the next one is due delays it, so
@@ -458,7 +459,7 @@ below are its own.
 ### `logs.shippers.<name>.source.batch-size`
 
 The most entries in a batch, as a whole number. Default: `1000`. It has to
-be at least `1`: `0` passes `ferrometer validate`, but then nothing is
+be at least `1`: `0` passes `ferrometer config-check`, but then nothing is
 shipped ([Batches](logs.md#batches)).
 
 ### `logs.shippers.<name>.source.batch-max-bytes`
@@ -605,14 +606,15 @@ as [`ca-cert-file`](#metricscollectorsnameca-cert-file) is for a scraper.
 
 ```text
 ferrometer run [--config FILE] [--verbose]
-ferrometer validate [--config FILE]
+ferrometer config-check [--config FILE]
 ```
 
 - `run` collects and sends until it gets `SIGTERM` or `SIGINT`
   ([Stopping and restarting](production.md#stopping-and-restarting)).
-- `validate` checks the configuration and prints what it has, as in
+- `config-check` checks the configuration and prints what it has, as in
   `Configuration is valid. 1 collector(s), 1 forwarder(s), 0 log shipper(s)
-  configured.`, or prints the error and exits with status 1.
+  configured.`, or prints the error and exits with status 1. `validate` is
+  its older name and still works.
 - `--config FILE`, `-c FILE`: the configuration file. Default:
   `/etc/ferrometer/config.toml`.
 - `--verbose`, `-v`: logs more. `-v` logs ferrometer's events at `debug`,

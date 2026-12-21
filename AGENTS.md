@@ -37,11 +37,11 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
 - `config.rs` reads the configuration: its tables as types, with their
   defaults and their checks, durations, sizes, and the placeholders
   `${instance.name}`, `${version}`, which is the build's `crate::VERSION`,
-  and `${env:VAR}`, which `run` replaces and `validate` leaves as they
-  are. A key that no type takes is an error: where a type flattens in the
-  settings of authentication and TLS, and serde can't deny unknown fields,
-  its last field, a `DenyUnknownFields`, does. The types derive the JSON
-  Schema of the file too, with schemars: their doc comments are the
+  and `${env:VAR}`, which `run` replaces and `config-check` leaves as
+  they are. A key that no type takes is an error: where a type flattens in
+  the settings of authentication and TLS, and serde can't deny unknown
+  fields, its last field, a `DenyUnknownFields`, does. The types derive the
+  JSON Schema of the file too, with schemars: their doc comments are the
   descriptions of the settings in the reference, and `#[schemars(...)]`
   says what serde's attributes don't, such as a duration's text. `auth.rs`
   makes the `Authorization` header from those settings, and `tls.rs` adds
@@ -196,7 +196,7 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   type = "loki"
   endpoint = "http://127.0.0.1:4318"
   EOF
-  cargo run -- validate --config target/dev/config.toml
+  cargo run -- config-check --config target/dev/config.toml
   cargo run -- run --config target/dev/config.toml -v
   ```
 

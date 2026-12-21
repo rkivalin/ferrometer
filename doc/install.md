@@ -139,7 +139,7 @@ cargo build --release --locked --no-default-features \
 
 A configuration needs a forwarder, so a build without `forwarder-otlphttp`
 can check configurations but not run them. A collector or a forwarder of a
-type that the build leaves out passes `ferrometer validate`, and stops
+type that the build leaves out passes `ferrometer config-check`, and stops
 `ferrometer run` at its start, as in `collector haproxy: prometheus scraper
 not compiled (enable feature 'collector-prometheus')`.
 
@@ -181,7 +181,7 @@ example configuration explains the settings in its comments, and
 [Configuration](configuration.md) explains them in full. Check the file:
 
 ```sh
-ferrometer validate
+ferrometer config-check
 ```
 
 which prints `Configuration is valid. 1 collector(s), 1 forwarder(s), 1 log
@@ -241,7 +241,7 @@ To try a configuration without the unit, as a user who may read the
 journal, such as a member of `systemd-journal`:
 
 ```sh
-ferrometer validate --config config.toml
+ferrometer config-check --config config.toml
 ferrometer run --config config.toml -v
 ```
 

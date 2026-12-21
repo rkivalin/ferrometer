@@ -300,7 +300,7 @@ pub enum LogSourceConfig {
 )]
 pub struct JournaldSourceConfig {
     /// The most entries in a batch. It has to be at least `1`: `0` passes
-    /// `ferrometer validate`, but then nothing is shipped.
+    /// `ferrometer config-check`, but then nothing is shipped.
     #[serde(default = "default_journald_batch_size")]
     #[schemars(range(min = 1))]
     pub batch_size: usize,
@@ -502,8 +502,8 @@ fn default_journald_metadata() -> std::collections::BTreeMap<String, String> {
     inline,
     transform = tag(
         "What the collector reads. Any other type is refused. A type that the build of \
-         ferrometer leaves out passes `ferrometer validate`, and stops `ferrometer run` at its \
-         start."
+         ferrometer leaves out passes `ferrometer config-check`, and stops `ferrometer run` at \
+         its start."
     )
 )]
 pub enum CollectorConfig {
@@ -524,11 +524,11 @@ pub struct PrometheusCollectorConfig {
     #[schemars(length(min = 1))]
     pub url: String,
     /// How often the collector collects. It has to be at least `"1s"`:
-    /// `"0s"` passes `ferrometer validate`, but `ferrometer run` then hangs
-    /// at its start and doesn't stop on a signal. A collection that is still
-    /// running when the next one is due delays it, so the collections of one
-    /// collector never overlap, and the ones that were due meanwhile are
-    /// skipped.
+    /// `"0s"` passes `ferrometer config-check`, but `ferrometer run` then
+    /// hangs at its start and doesn't stop on a signal. A collection that is
+    /// still running when the next one is due delays it, so the collections
+    /// of one collector never overlap, and the ones that were due meanwhile
+    /// are skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
@@ -584,11 +584,11 @@ fn default_prometheus_max_runtime() -> Duration {
 #[cfg_attr(not(feature = "collector-unix"), allow(dead_code))]
 pub struct UnixCollectorConfig {
     /// How often the collector collects. It has to be at least `"1s"`:
-    /// `"0s"` passes `ferrometer validate`, but `ferrometer run` then hangs
-    /// at its start and doesn't stop on a signal. A collection that is still
-    /// running when the next one is due delays it, so the collections of one
-    /// collector never overlap, and the ones that were due meanwhile are
-    /// skipped.
+    /// `"0s"` passes `ferrometer config-check`, but `ferrometer run` then
+    /// hangs at its start and doesn't stop on a signal. A collection that is
+    /// still running when the next one is due delays it, so the collections
+    /// of one collector never overlap, and the ones that were due meanwhile
+    /// are skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
@@ -1002,9 +1002,10 @@ impl Config {
     }
 
     /// Load + shape-validate only, without resolving placeholders. Used by
-    /// `validate`: an admin running `ferrometer validate` from a shell does
-    /// not have the service's `STATE_DIRECTORY` / `CREDENTIALS_DIRECTORY`
-    /// env vars in scope, but the config is still well-formed.
+    /// `config-check`: an admin running `ferrometer config-check` from a
+    /// shell does not have the service's `STATE_DIRECTORY` /
+    /// `CREDENTIALS_DIRECTORY` env vars in scope, but the config is still
+    /// well-formed.
     pub fn load_unresolved(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| Error::Config(format!("failed to read {}: {e}", path.display())))?;
