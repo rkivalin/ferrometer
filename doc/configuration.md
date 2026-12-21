@@ -628,4 +628,19 @@ events are logged, as a level and levels for modules:
 the details of the scrapers alone. When systemd sets `JOURNAL_STREAM`, as
 it does for a service whose standard output goes to the journal, ferrometer
 writes its log for the journal ([ferrometer's own
-log](production.md#ferrometers-own-log)).
+log](production.md#ferrometers-own-log)). `NO_COLOR`, set to anything but
+an empty string, leaves the colors out of the log.
+
+The scrapers, the forwarders and the sinks reach their URLs through the
+proxy that `HTTPS_PROXY` names for an `https` URL and `HTTP_PROXY` for an
+`http` one, or `ALL_PROXY` for either where that one isn't set. They reach
+the hosts of `NO_PROXY` directly: names, which take their subdomains too,
+addresses and networks, separated by commas, as in
+`127.0.0.1,192.0.2.0/24,example.com`, or `*` for all of them. Each of the
+four is read in lower case too, as `https_proxy`, when it isn't set in upper
+case. `SSL_CERT_FILE`, a file of certificates in PEM, and `SSL_CERT_DIR`,
+directories separated by `:`, take the place of the authorities that the
+system trusts, and a [`ca-cert-file`](#metricscollectorsnameca-cert-file)
+adds to them. A secret comes from the environment through a placeholder
+such as `${env:METRICS_PASSWORD}`, or from a file that a setting such as
+`password-file` names ([Placeholders](#placeholders)).
