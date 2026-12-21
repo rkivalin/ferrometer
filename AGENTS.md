@@ -79,13 +79,9 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   platforms that `release/publish.conf` names. `.dockerignore` lets only
   what the build needs into its context.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
-  `check`, and builds the release in the job `package`, as "Releases" says.
-  These two jobs, and what comes before them, are the same in the other
-  tools that are built this way, and are changed in shelter's repository
-  first. What is ferrometer's own in `check` goes between the lines
-  `# BEGIN own steps` and `# END own steps`: installing `protoc` and the
-  headers of libsystemd before the checks, and clippy without the default
-  features after the tests. There are no jobs after `package`.
+  `check`, which installs `protoc` and the headers of libsystemd first and
+  runs clippy again without the default features, and builds the release
+  in the job `package`, as "Releases" says.
 - `doc/` holds the documentation for operators, which `doc/README.md`
   lists: installing, configuring, the metrics, the logs, running in
   production and upgrading. It is plain Markdown with relative links, so
@@ -241,52 +237,28 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   message of the log is looked for in `doc/` and in the comments of
   `examples/config.toml`, and changed there too.
 
-<!-- BEGIN shared -->
-## Shared files
-
-The tools that are built and released this way share some files as
-identical copies: `rustfmt.toml`, `src/reference.rs` in a tool that writes
-a reference, `release/publish.sh`, the jobs `check` and `package` of
-`.github/workflows/ci.yml` with all that comes before them, and the shared
-text of this file. shelter's repository,
-https://github.com/rkivalin/shelter, holds the canonical copy of each: a
-change to one is made there first and copied to the others unchanged, and
-the copies are compared before a release. What is a tool's own goes where
-each file leaves room for it: the code that gives `src/reference.rs` what
-the tool has, `release/publish.conf`, the steps between the lines
-`# BEGIN own steps` and `# END own steps` of `ci.yml` and its jobs after
-`package`, and this file outside its shared text.
-
-The shared text of this file is in parts, each from a line
-`<!-- BEGIN shared -->` to the next line `<!-- END shared -->`, and it is
-the same in every tool down to the byte. The rest is the tool's own: whole
-sections, such as its layout and its tests, and after a part, what the
-tool adds to the section that the part ends in.
-
 ## Releases
 
 A release is a signed tag, such as `v1.240`, and a GitHub release of it
 with what the Dockerfile's `dist` target builds for the platforms of
-`release/publish.conf`, and `SHA256SUMS` with its signature. Where
-`release/publish.conf` names an image, a release pushes the image too,
-tagged with the version, the base number and `latest`: `1.240`, `1` and
-`latest`.
+`release/publish.conf`, the archives and the `.deb` and Arch packages for
+x86_64 and aarch64 Linux, and `SHA256SUMS` with its signature. There is no
+container image.
 
 - The version is the base number, the first part of the version in
   `Cargo.toml`, which stays `N.0.0`, and the build number, the count of
-  commits: `1.240`. The base number goes up when an installation can't
-  upgrade without a change of its setup. A build gets the version as
-  `<NAME>_VERSION`, `<NAME>` being the name of the package in upper case
-  with `-` as `_`, and without it the tool reports the version in
-  `Cargo.toml`. `main` stays linear, and a commit that a release tag
-  reaches is never rewritten.
+  commits: `1.240`. The base number goes up when a host can't upgrade
+  without changing its setup, such as a setting that is renamed, and
+  `doc/upgrading.md` says what each release asks. A build gets the version
+  as `FERROMETER_VERSION`, which `--version` and `${version}` give, and
+  without it ferrometer reports the version in `Cargo.toml`. `main` stays
+  linear, and a commit that a release tag reaches is never rewritten.
 - `release/publish.sh` releases `main` once CI has passed on it. It drafts
   the notes from the commits since the last release and opens them in
   `$EDITOR`, builds everything in Docker, signs the tag, whose message is
-  the notes, and `SHA256SUMS`, then pushes the tag and the image, if there
-  is one, and creates the GitHub release. A run that stops after the tag
-  picks up from it. There is no changelog file: the tags and the releases
-  hold the notes.
+  the notes, and `SHA256SUMS`, then pushes the tag and creates the GitHub
+  release. A run that stops after the tag picks up from it. There is no
+  changelog file: the tags and the releases hold the notes.
 - CI builds the release too, with `release/publish.sh --out`, and
   publishes nothing: for amd64 alone on a pull request, and for every
   platform of `release/publish.conf` on `main`. A release build that broke,
@@ -295,27 +267,15 @@ tagged with the version, the base number and `latest`: `1.240`, `1` and
   cross-compile for every platform but amd64. The script waits for the
   workflow by its file name, `ci.yml`.
 - The script takes the name from `Cargo.toml`, which makes the build
-  arguments `<NAME>_VERSION` and `<NAME>_REVISION`, and what is the tool's
-  own from `release/publish.conf`: the image to push, which a tool without
-  one leaves out, and the platforms to build for. A change for one tool
-  alone goes into that file.
-- It needs `gh` signed in, `jq`, `gpg` with the key that signs the tag,
-  `docker login` to the registry of the image if there is one, and a
-  buildx builder that builds for several platforms at once:
+  arguments `FERROMETER_VERSION` and `FERROMETER_REVISION`, the second of
+  which the Dockerfile leaves unused, and the platforms to build for from
+  `release/publish.conf`. That file names no image, so the script refuses
+  `--image` and `FERROMETER_IMAGE`.
+- It needs `gh` signed in, `jq`, `gpg` with the key that signs the tag, and
+  a buildx builder that builds for several platforms at once:
   `docker buildx create --name <builder> --driver docker-container`, then
   `--builder <builder>`. `--out DIR` builds a release into a directory and
-  publishes nothing, and `--image` or `<NAME>_IMAGE` pushes the image
-  elsewhere.
-<!-- END shared -->
-
-A release of ferrometer has the archives and the `.deb` and Arch packages
-for x86_64 and aarch64 Linux, and no image: `release/publish.conf` names
-none, so `release/publish.sh` refuses `--image` and `FERROMETER_IMAGE`. Its
-base number goes up when a host can't upgrade without changing its setup,
-such as a setting that is renamed, and `doc/upgrading.md` says what each
-release asks. The build arguments are `FERROMETER_VERSION`, which
-`--version` and `${version}` give, and `FERROMETER_REVISION`, which the
-Dockerfile doesn't use.
+  publishes nothing.
 
 The Dockerfile builds on Debian bookworm, whose glibc is the oldest that
 the binary may need, cross-compiles for arm64 and links the target's own
@@ -326,35 +286,27 @@ depends on, and fails when the binary loads a library that the packages
 don't depend on. The maintainer scripts of the `.deb`, in `release/deb/`,
 do what `dh_installsystemd --no-enable --no-start --restart-after-upgrade`
 does: they leave a new unit disabled and stopped, and restart a running one
-after an upgrade. They are shelter's with one step more: `postinst` unmasks
-the unit, as the `.deb` packages of ferrometer from `0.3.0` to `0.6.0`
-masked it when they were removed.
+after an upgrade. `postinst` also unmasks the unit, as the `.deb` packages
+of ferrometer from `0.3.0` to `0.6.0` masked it when they were removed.
 
-<!-- BEGIN shared -->
 ## Deployment details
 
-The tool is public, and anyone runs it on their own infrastructure.
+ferrometer is public, and anyone runs it on their own infrastructure.
 Nothing from a real deployment may appear in code, tests, examples, docs,
 comments or commit messages: no hostnames, domains, addresses, account or
 organization names, internal tools or private issue trackers. Use the
 domains reserved for examples, such as `example.com`, and made-up names
 instead.
 
-The names that the tool lists after this paragraph are the exception: they
-are the project's own and public on purpose, such as its repository, its
-maintainer and where its releases are published. Only the names listed are
-public: another host of the same domain, or another repository of the same
-account, is not.
-<!-- END shared -->
-
-In ferrometer, these names are public on purpose:
+The names below are the exception: they are the project's own and public
+on purpose. Only the names listed are public: another host of the same
+domain, or another repository of the same account, is not.
 
 - `Roman Kivalin <roman@shl.dev>`, the maintainer, in the metadata of the
   packages and in `LICENSE`.
-- `rkivalin`, the maintainer's account on GitHub, and its repositories
+- `rkivalin`, the maintainer's account on GitHub, and its repository
   `github.com/rkivalin/ferrometer`, with the releases and the files of
-  ferrometer, and `github.com/rkivalin/shelter`, with the files that the
-  tools share.
+  ferrometer.
 - `https://github.com/rkivalin.gpg`, the keys that sign the releases.
 - `kivalin.dev`, the site of the project, which shows its docs.
 
@@ -363,12 +315,12 @@ Everything else uses `metrics.example.com` and `loki.example.com`, with
 receiver on the host itself, and made-up names such as `web-1` and
 `myhost` for a host and `haproxy` for a scraper.
 
-<!-- BEGIN shared -->
 ## Code
 
 - Rust edition 2024 with the default `rustfmt` style. `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test` pass before
-  a commit, and so do the checks that the tool's own text names.
+  a commit, and so does clippy without the default features, as "Build
+  and test" says.
 - Shell code, in scripts, the Dockerfile and CI steps alike, prints with
   `printf`, not `echo`, whose handling of backslashes and of a first
   argument such as `-n` differs between shells.
@@ -383,8 +335,6 @@ receiver on the host itself, and made-up names such as `web-1` and
 - Show sizes in SI units: 1 kB = 1000 bytes, 1 MB = 1000000 bytes. Write a
   power of 1024 with a binary prefix, as in `16MiB`, and never label it kB,
   MB or GB.
-<!-- END shared -->
-
 - What ferrometer sends and reads follows the specifications of OTLP's
   metrics over HTTP, in protobuf, of Loki's push API, in protobuf with
   snappy, and of the Prometheus text format. The system collector names its
@@ -397,7 +347,6 @@ receiver on the host itself, and made-up names such as `web-1` and
   [ferrometer's own log](doc/production.md#ferrometers-own-log) lists those
   to watch for: a change to one is a change to the docs too.
 
-<!-- BEGIN shared -->
 ## Commits
 
 Conventional commits: `type(scope): summary`, e.g.
@@ -419,7 +368,6 @@ Conventional commits: `type(scope): summary`, e.g.
 - Add a brief body only for what would be hard to understand from the diff.
   It doesn't retell the diff or the history of the change.
 - No `Co-Authored-By` or other attribution footer.
-<!-- END shared -->
 
 ferrometer's scopes are such as `config` and `logs`:
 `fix(config): reject unknown keys`,
