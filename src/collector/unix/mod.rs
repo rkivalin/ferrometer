@@ -17,6 +17,9 @@ mod memory;
 mod netdev;
 mod uname;
 
+#[cfg(test)]
+pub use hwmon::SENSOR_FAMILIES as HWMON_SENSOR_FAMILIES;
+
 pub struct UnixCollector {
     #[allow(dead_code)]
     name: String,
@@ -93,5 +96,28 @@ impl Collector for UnixCollector {
 
     fn name(&self) -> &str {
         &self.name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collector::families;
+
+    /// Runs every sub-collector on the host, whose devices decide which
+    /// families it reports.
+    #[tokio::test]
+    async fn reports_only_the_families_of_the_sub_collectors() {
+        let config: UnixCollectorConfig =
+            toml::from_str("disk-devices = \"\"\nnet-devices = \"\"").unwrap();
+        let mut collector = UnixCollector::new("system", &config).unwrap();
+        let metrics = collector.collect().await.unwrap();
+        assert!(!metrics.is_empty());
+        let unix: Vec<&families::Family> = families::groups()
+            .into_iter()
+            .filter(|(group, _)| *group != "prometheus")
+            .flat_map(|(_, families)| families)
+            .collect();
+        families::assert_of_families(&metrics, &unix);
     }
 }

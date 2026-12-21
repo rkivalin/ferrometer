@@ -1,5 +1,11 @@
 use procfs::Current;
 
+use crate::collector::families::{
+    Family, NODE_MEMORY_BUFFERS_BYTES, NODE_MEMORY_CACHED_BYTES, NODE_MEMORY_DIRTY_BYTES,
+    NODE_MEMORY_MEMAVAILABLE_BYTES, NODE_MEMORY_MEMFREE_BYTES, NODE_MEMORY_MEMTOTAL_BYTES,
+    NODE_MEMORY_SHMEM_BYTES, NODE_MEMORY_SRECLAIMABLE_BYTES, NODE_MEMORY_SUNRECLAIM_BYTES,
+    NODE_MEMORY_SWAPCACHED_BYTES, NODE_MEMORY_SWAPFREE_BYTES, NODE_MEMORY_SWAPTOTAL_BYTES,
+};
 use crate::collector::label_cache::LabelCache;
 use crate::error::Result;
 use crate::signal::{Labels, Metric};
@@ -9,27 +15,27 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
         .map_err(|e| crate::error::Error::Collector(format!("memory: {e}")))?;
     let mut metrics = Vec::new();
 
-    let fields: &[(&'static str, Option<u64>)] = &[
-        ("node_memory_MemTotal_bytes", Some(info.mem_total)),
-        ("node_memory_MemFree_bytes", Some(info.mem_free)),
-        ("node_memory_MemAvailable_bytes", info.mem_available),
-        ("node_memory_Buffers_bytes", Some(info.buffers)),
-        ("node_memory_Cached_bytes", Some(info.cached)),
-        ("node_memory_Dirty_bytes", Some(info.dirty)),
-        ("node_memory_SwapTotal_bytes", Some(info.swap_total)),
-        ("node_memory_SwapFree_bytes", Some(info.swap_free)),
-        ("node_memory_SwapCached_bytes", Some(info.swap_cached)),
-        ("node_memory_Shmem_bytes", info.shmem),
-        ("node_memory_SReclaimable_bytes", info.s_reclaimable),
-        ("node_memory_SUnreclaim_bytes", info.s_unreclaim),
+    let fields: &[(&Family, Option<u64>)] = &[
+        (&NODE_MEMORY_MEMTOTAL_BYTES, Some(info.mem_total)),
+        (&NODE_MEMORY_MEMFREE_BYTES, Some(info.mem_free)),
+        (&NODE_MEMORY_MEMAVAILABLE_BYTES, info.mem_available),
+        (&NODE_MEMORY_BUFFERS_BYTES, Some(info.buffers)),
+        (&NODE_MEMORY_CACHED_BYTES, Some(info.cached)),
+        (&NODE_MEMORY_DIRTY_BYTES, Some(info.dirty)),
+        (&NODE_MEMORY_SWAPTOTAL_BYTES, Some(info.swap_total)),
+        (&NODE_MEMORY_SWAPFREE_BYTES, Some(info.swap_free)),
+        (&NODE_MEMORY_SWAPCACHED_BYTES, Some(info.swap_cached)),
+        (&NODE_MEMORY_SHMEM_BYTES, info.shmem),
+        (&NODE_MEMORY_SRECLAIMABLE_BYTES, info.s_reclaimable),
+        (&NODE_MEMORY_SUNRECLAIM_BYTES, info.s_unreclaim),
     ];
 
     let labels = cache.intern(Labels::new());
-    for &(name, value) in fields {
+    for &(family, value) in fields {
         if let Some(v) = value {
             // procfs::Meminfo already reports bytes — it converts the kB
             // suffixes in /proc/meminfo at parse time. Do not re-multiply.
-            metrics.push(Metric::gauge(name, v as f64, labels.clone()));
+            metrics.push(family.sample(v as f64, labels.clone()));
         }
     }
 

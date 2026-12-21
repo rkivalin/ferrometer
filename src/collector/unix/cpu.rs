@@ -2,6 +2,12 @@ use std::collections::HashSet;
 
 use procfs::CurrentSI;
 
+use crate::collector::families::{
+    Family, NODE_CPU_CORE_THROTTLES_TOTAL, NODE_CPU_FREQUENCY_MAX_HERTZ,
+    NODE_CPU_FREQUENCY_MIN_HERTZ, NODE_CPU_PACKAGE_THROTTLES_TOTAL,
+    NODE_CPU_SCALING_FREQUENCY_HERTZ, NODE_CPU_SCALING_FREQUENCY_MAX_HERTZ,
+    NODE_CPU_SCALING_FREQUENCY_MIN_HERTZ, NODE_CPU_SCALING_GOVERNOR, NODE_CPU_SECONDS_TOTAL,
+};
 use crate::collector::label_cache::LabelCache;
 use crate::error::Result;
 use crate::signal::{Labels, Metric};
@@ -36,34 +42,26 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
             let mut labels = Labels::new();
             labels.insert("cpu".into(), cpu_label.clone());
             labels.insert("mode".into(), mode.into());
-            metrics.push(Metric::counter(
-                "node_cpu_seconds_total",
-                value,
-                cache.intern(labels),
-            ));
+            metrics.push(NODE_CPU_SECONDS_TOTAL.sample(value, cache.intern(labels)));
         }
 
         // Frequency metrics from /sys/devices/system/cpu/cpuN/cpufreq/*.
         // These don't exist on VMs / hypervisors that don't expose cpufreq,
         // so we skip silently on absence.
         let cpufreq_dir = format!("/sys/devices/system/cpu/cpu{i}/cpufreq");
-        let freq_fields: &[(&str, &'static str)] = &[
-            ("scaling_cur_freq", "node_cpu_scaling_frequency_hertz"),
-            ("scaling_min_freq", "node_cpu_scaling_frequency_min_hertz"),
-            ("scaling_max_freq", "node_cpu_scaling_frequency_max_hertz"),
-            ("cpuinfo_min_freq", "node_cpu_frequency_min_hertz"),
-            ("cpuinfo_max_freq", "node_cpu_frequency_max_hertz"),
+        let freq_fields: &[(&str, &Family)] = &[
+            ("scaling_cur_freq", &NODE_CPU_SCALING_FREQUENCY_HERTZ),
+            ("scaling_min_freq", &NODE_CPU_SCALING_FREQUENCY_MIN_HERTZ),
+            ("scaling_max_freq", &NODE_CPU_SCALING_FREQUENCY_MAX_HERTZ),
+            ("cpuinfo_min_freq", &NODE_CPU_FREQUENCY_MIN_HERTZ),
+            ("cpuinfo_max_freq", &NODE_CPU_FREQUENCY_MAX_HERTZ),
         ];
-        for &(file, metric_name) in freq_fields {
+        for &(file, family) in freq_fields {
             if let Some(khz) = read_u64(&format!("{cpufreq_dir}/{file}")) {
                 let mut labels = Labels::new();
                 labels.insert("cpu".into(), cpu_label.clone());
                 // Values are in kHz; convert to Hz.
-                metrics.push(Metric::gauge(
-                    metric_name,
-                    khz as f64 * 1000.0,
-                    cache.intern(labels),
-                ));
+                metrics.push(family.sample(khz as f64 * 1000.0, cache.intern(labels)));
             }
         }
 
@@ -73,11 +71,7 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
             let mut labels = Labels::new();
             labels.insert("cpu".into(), cpu_label.clone());
             labels.insert("governor".into(), governor);
-            metrics.push(Metric::gauge(
-                "node_cpu_scaling_governor",
-                1.0,
-                cache.intern(labels),
-            ));
+            metrics.push(NODE_CPU_SCALING_GOVERNOR.sample(1.0, cache.intern(labels)));
         }
 
         // Per-core thermal throttle count (Intel). Carries the package
@@ -89,11 +83,7 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
             if let Some(pkg) = &package {
                 labels.insert("package".into(), pkg.clone());
             }
-            metrics.push(Metric::counter(
-                "node_cpu_core_throttles_total",
-                count as f64,
-                cache.intern(labels),
-            ));
+            metrics.push(NODE_CPU_CORE_THROTTLES_TOTAL.sample(count as f64, cache.intern(labels)));
         }
 
         // Per-package thermal throttle count (Intel). Each CPU in a package
@@ -105,11 +95,8 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
         {
             let mut labels = Labels::new();
             labels.insert("package".into(), pkg.clone());
-            metrics.push(Metric::counter(
-                "node_cpu_package_throttles_total",
-                count as f64,
-                cache.intern(labels),
-            ));
+            metrics
+                .push(NODE_CPU_PACKAGE_THROTTLES_TOTAL.sample(count as f64, cache.intern(labels)));
         }
     }
 

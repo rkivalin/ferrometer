@@ -14,6 +14,9 @@ pub trait Collector: Send + Sync {
 }
 
 #[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
+pub mod families;
+
+#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
 pub mod label_cache;
 
 #[cfg(feature = "collector-unix")]

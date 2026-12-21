@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::collector::families::{Family, NODE_HWMON_CHIP_NAMES, NODE_HWMON_SENSOR_LABEL};
 use crate::collector::label_cache::LabelCache;
 use crate::error::Result;
-use crate::signal::{Labels, Metric};
+use crate::signal::{Labels, Metric, MetricType};
 
 /// Hardware monitoring sensors from `/sys/class/hwmon` — temperatures, fans,
 /// voltages, currents, power and humidity, whatever the host's drivers
@@ -38,12 +40,15 @@ pub fn collect(cache: &mut LabelCache, filter: &Regex) -> Result<Vec<Metric>> {
 
 /// One sensor class: the sysfs file prefix, the divisor taking the kernel's
 /// integer units to the base unit, and the name of that unit. An empty unit
-/// means the metric name carries none (`node_hwmon_humidity`).
+/// means the metric name carries none (`node_hwmon_humidity`). `quantity`
+/// is what its readings measure, for the help of its families.
 struct SensorType {
     prefix: &'static str,
     scale: f64,
     unit: &'static str,
     counter: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    quantity: &'static str,
 }
 
 const SENSOR_TYPES: &[SensorType] = &[
@@ -52,42 +57,49 @@ const SENSOR_TYPES: &[SensorType] = &[
         scale: 1000.0,
         unit: "celsius",
         counter: false,
+        quantity: "temperature",
     },
     SensorType {
         prefix: "fan",
         scale: 1.0,
         unit: "rpm",
         counter: false,
+        quantity: "fan revolutions per minute",
     },
     SensorType {
         prefix: "in",
         scale: 1000.0,
         unit: "volts",
         counter: false,
+        quantity: "voltage",
     },
     SensorType {
         prefix: "curr",
         scale: 1000.0,
         unit: "amps",
         counter: false,
+        quantity: "current",
     },
     SensorType {
         prefix: "power",
         scale: 1_000_000.0,
         unit: "watt",
         counter: false,
+        quantity: "power usage in watts",
     },
     SensorType {
         prefix: "energy",
         scale: 1_000_000.0,
         unit: "joule",
         counter: true,
+        quantity: "joules used so far",
     },
     SensorType {
         prefix: "humidity",
         scale: 1.0,
         unit: "",
         counter: false,
+        quantity: "humidity in thousandths of a percent",
     },
 ];
 
@@ -110,6 +122,47 @@ const PROPERTIES: &[(&str, bool)] = &[
     ("alarm", false),
     ("crit_alarm", false),
 ];
+
+/// The families of the readings of the sensors, one for each property of
+/// each type, in the order of `SENSOR_TYPES` and then of `PROPERTIES`.
+/// They are made once, for as long as the process runs.
+pub static SENSOR_FAMILIES: LazyLock<Vec<Family>> = LazyLock::new(|| {
+    let families = SENSOR_TYPES.iter().flat_map(|sensor_type| {
+        PROPERTIES.iter().map(move |&(property, scaled)| Family {
+            name: metric_name(sensor_type, property, scaled).leak(),
+            kind: if sensor_type.counter && property == "input" {
+                MetricType::Counter
+            } else {
+                MetricType::Gauge
+            },
+            #[cfg(test)]
+            labels: &["chip", "disk", "sensor"],
+            #[cfg(test)]
+            help: help(sensor_type, property).leak(),
+        })
+    });
+    families.collect()
+});
+
+/// What the readings of `property` of the sensors of `sensor_type` are.
+#[cfg(test)]
+fn help(sensor_type: &SensorType, property: &str) -> String {
+    if property.ends_with("alarm") {
+        format!("Hardware sensor {property} status ({})", sensor_type.prefix)
+    } else {
+        format!("Hardware monitor for {} ({property})", sensor_type.quantity)
+    }
+}
+
+/// The family of the readings of `property` of the sensors of
+/// `sensor_type`.
+fn sensor_family(sensor_type: &SensorType, property: &str) -> Option<&'static Family> {
+    let types = SENSOR_TYPES
+        .iter()
+        .position(|each| each.prefix == sensor_type.prefix)?;
+    let properties = PROPERTIES.iter().position(|&(each, _)| each == property)?;
+    SENSOR_FAMILIES.get(types * PROPERTIES.len() + properties)
+}
 
 fn collect_chip(
     cache: &mut LabelCache,
@@ -141,11 +194,7 @@ fn collect_chip(
     // useful for selecting a class of sensor across hosts, where the chip
     // identity is per-host.
     if let Some(name) = read_string(&dir.join("name")) {
-        out.push(Metric::gauge(
-            "node_hwmon_chip_names",
-            1.0,
-            cache.intern(labels(&[("chip_name", &name)])),
-        ));
+        out.push(NODE_HWMON_CHIP_NAMES.sample(1.0, cache.intern(labels(&[("chip_name", &name)]))));
     }
 
     let Ok(entries) = fs::read_dir(dir) else {
@@ -170,8 +219,7 @@ fn collect_chip(
         // node_exporter does, since it is a string.
         if property == "label" {
             if let Some(label) = read_string(&dir.join(&file)) {
-                out.push(Metric::gauge(
-                    "node_hwmon_sensor_label",
+                out.push(NODE_HWMON_SENSOR_LABEL.sample(
                     1.0,
                     cache.intern(labels(&[("sensor", sensor), ("label", &label)])),
                 ));
@@ -190,13 +238,10 @@ fn collect_chip(
         }
         let value = if scaled { raw / sensor_type.scale } else { raw };
 
-        let name = metric_name(sensor_type, property, scaled);
-        let labels = cache.intern(labels(&[("sensor", sensor)]));
-        out.push(if sensor_type.counter && property == "input" {
-            Metric::counter(&name, value, labels)
-        } else {
-            Metric::gauge(&name, value, labels)
-        });
+        let Some(family) = sensor_family(sensor_type, property) else {
+            continue;
+        };
+        out.push(family.sample(value, cache.intern(labels(&[("sensor", sensor)]))));
     }
 }
 
@@ -307,6 +352,46 @@ fn read_string(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collector::families;
+
+    #[test]
+    fn reports_each_family_of_hwmon_with_its_labels() {
+        let dir =
+            std::env::temp_dir().join(format!("ferrometer-hwmon-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let chip = dir.join("hwmon0");
+        let device = dir.join("devices/nvme/nvme0");
+        fs::create_dir_all(&chip).unwrap();
+        fs::create_dir_all(&device).unwrap();
+        std::os::unix::fs::symlink(&device, chip.join("device")).unwrap();
+        fs::write(chip.join("name"), "nvme\n").unwrap();
+        for sensor_type in SENSOR_TYPES {
+            let sensor = format!("{}1", sensor_type.prefix);
+            fs::write(chip.join(format!("{sensor}_label")), "Composite\n").unwrap();
+            for (property, _) in PROPERTIES {
+                fs::write(chip.join(format!("{sensor}_{property}")), "1000\n").unwrap();
+            }
+        }
+        let disks = HashMap::from([(fs::canonicalize(&device).unwrap(), "nvme0n1".to_string())]);
+
+        let mut metrics = Vec::new();
+        let mut cache = LabelCache::new(Labels::new());
+        collect_chip(
+            &mut cache,
+            &chip,
+            &disks,
+            &Regex::new("").unwrap(),
+            &mut metrics,
+        );
+        fs::remove_dir_all(&dir).unwrap();
+
+        let hwmon = families::groups()
+            .into_iter()
+            .find(|(group, _)| *group == "hwmon");
+        let (_, hwmon) = hwmon.unwrap();
+        families::assert_of_families(&metrics, &hwmon);
+        families::assert_each_family(&metrics, &hwmon);
+    }
 
     fn stype(prefix: &str) -> &'static SensorType {
         SENSOR_TYPES.iter().find(|t| t.prefix == prefix).unwrap()

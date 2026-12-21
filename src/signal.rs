@@ -28,30 +28,6 @@ pub struct Metric {
     pub metric_type: MetricType,
 }
 
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
-impl Metric {
-    pub fn gauge(name: &str, value: f64, labels: Arc<Labels>) -> Self {
-        Self {
-            name: intern_name(name),
-            labels,
-            value,
-            timestamp: SystemTime::now(),
-            metric_type: MetricType::Gauge,
-        }
-    }
-
-    #[cfg(feature = "collector-unix")]
-    pub fn counter(name: &str, value: f64, labels: Arc<Labels>) -> Self {
-        Self {
-            name: intern_name(name),
-            labels,
-            value,
-            timestamp: SystemTime::now(),
-            metric_type: MetricType::Counter,
-        }
-    }
-}
-
 /// Process-wide intern pool for metric names. Most workloads have a small
 /// fixed vocabulary (a few hundred names across all collectors), so one
 /// allocation per unique name amortizes to zero per-metric cost. The

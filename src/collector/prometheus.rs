@@ -6,6 +6,7 @@ use prometheus_parse::{Sample, Scrape, Value};
 
 use crate::auth;
 use crate::collector::Collector;
+use crate::collector::families::{SCRAPE_DURATION_SECONDS, SCRAPE_SAMPLES_SCRAPED, UP};
 use crate::collector::label_cache::LabelCache;
 use crate::config::PrometheusCollectorConfig;
 use crate::error::{Error, Result};
@@ -144,21 +145,9 @@ impl Collector for PrometheusScraper {
 
         let up = self.last_up == Some(true);
         let labels = &self.health_labels;
-        metrics.push(Metric::gauge(
-            "up",
-            if up { 1.0 } else { 0.0 },
-            labels.clone(),
-        ));
-        metrics.push(Metric::gauge(
-            "scrape_duration_seconds",
-            duration.as_secs_f64(),
-            labels.clone(),
-        ));
-        metrics.push(Metric::gauge(
-            "scrape_samples_scraped",
-            samples as f64,
-            labels.clone(),
-        ));
+        metrics.push(UP.sample(if up { 1.0 } else { 0.0 }, labels.clone()));
+        metrics.push(SCRAPE_DURATION_SECONDS.sample(duration.as_secs_f64(), labels.clone()));
+        metrics.push(SCRAPE_SAMPLES_SCRAPED.sample(samples as f64, labels.clone()));
         Ok(metrics)
     }
 
@@ -224,5 +213,36 @@ impl PrometheusScraper {
             timestamp,
             metric_type,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+    use crate::collector::families;
+
+    /// A scrape of a port that nothing listens on fails, and gives the
+    /// series of the scrape's health alone.
+    #[tokio::test]
+    async fn reports_the_families_of_a_scrape() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config: PrometheusCollectorConfig =
+            toml::from_str(&format!("url = \"http://127.0.0.1:{port}/metrics\"")).unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut scraper = PrometheusScraper::new("demo", &config).await.unwrap();
+        let metrics = scraper.collect().await.unwrap();
+
+        let scrape = families::groups()
+            .into_iter()
+            .find(|(group, _)| *group == "prometheus");
+        let (_, scrape) = scrape.unwrap();
+        families::assert_of_families(&metrics, &scrape);
+        families::assert_each_family(&metrics, &scrape);
     }
 }

@@ -1,8 +1,16 @@
 use regex::Regex;
 
+use crate::collector::families::{
+    Family, NODE_DISK_DISCARD_TIME_SECONDS_TOTAL, NODE_DISK_DISCARDED_SECTORS_TOTAL,
+    NODE_DISK_DISCARDS_COMPLETED_TOTAL, NODE_DISK_FLUSH_REQUESTS_TIME_SECONDS_TOTAL,
+    NODE_DISK_FLUSH_REQUESTS_TOTAL, NODE_DISK_IO_NOW, NODE_DISK_IO_TIME_SECONDS_TOTAL,
+    NODE_DISK_READ_BYTES_TOTAL, NODE_DISK_READ_TIME_SECONDS_TOTAL, NODE_DISK_READS_COMPLETED_TOTAL,
+    NODE_DISK_WRITE_TIME_SECONDS_TOTAL, NODE_DISK_WRITES_COMPLETED_TOTAL,
+    NODE_DISK_WRITTEN_BYTES_TOTAL,
+};
 use crate::collector::label_cache::LabelCache;
 use crate::error::Result;
-use crate::signal::{Labels, Metric, MetricType};
+use crate::signal::{Labels, Metric};
 
 pub fn collect(cache: &mut LabelCache, filter: &Regex) -> Result<Vec<Metric>> {
     let stats =
@@ -14,86 +22,52 @@ pub fn collect(cache: &mut LabelCache, filter: &Regex) -> Result<Vec<Metric>> {
             continue;
         }
 
-        let mut pairs: Vec<(&'static str, f64, MetricType)> = vec![
+        let mut pairs: Vec<(&Family, f64)> = vec![
+            (&NODE_DISK_READS_COMPLETED_TOTAL, disk.reads as f64),
             (
-                "node_disk_reads_completed_total",
-                disk.reads as f64,
-                MetricType::Counter,
-            ),
-            (
-                "node_disk_read_bytes_total",
+                &NODE_DISK_READ_BYTES_TOTAL,
                 (disk.sectors_read * 512) as f64,
-                MetricType::Counter,
             ),
             (
-                "node_disk_read_time_seconds_total",
+                &NODE_DISK_READ_TIME_SECONDS_TOTAL,
                 disk.time_reading as f64 / 1000.0,
-                MetricType::Counter,
             ),
+            (&NODE_DISK_WRITES_COMPLETED_TOTAL, disk.writes as f64),
             (
-                "node_disk_writes_completed_total",
-                disk.writes as f64,
-                MetricType::Counter,
-            ),
-            (
-                "node_disk_written_bytes_total",
+                &NODE_DISK_WRITTEN_BYTES_TOTAL,
                 (disk.sectors_written * 512) as f64,
-                MetricType::Counter,
             ),
             (
-                "node_disk_write_time_seconds_total",
+                &NODE_DISK_WRITE_TIME_SECONDS_TOTAL,
                 disk.time_writing as f64 / 1000.0,
-                MetricType::Counter,
             ),
+            (&NODE_DISK_IO_NOW, disk.in_progress as f64),
             (
-                "node_disk_io_now",
-                disk.in_progress as f64,
-                MetricType::Gauge,
-            ),
-            (
-                "node_disk_io_time_seconds_total",
+                &NODE_DISK_IO_TIME_SECONDS_TOTAL,
                 disk.time_in_progress as f64 / 1000.0,
-                MetricType::Counter,
             ),
         ];
 
         // Discards — available on kernels >= 4.18. Option since the fields
         // may be absent on older kernels.
         if let Some(discards) = disk.discards {
-            pairs.push((
-                "node_disk_discards_completed_total",
-                discards as f64,
-                MetricType::Counter,
-            ));
+            pairs.push((&NODE_DISK_DISCARDS_COMPLETED_TOTAL, discards as f64));
         }
         if let Some(sectors) = disk.sectors_discarded {
-            pairs.push((
-                "node_disk_discarded_sectors_total",
-                sectors as f64,
-                MetricType::Counter,
-            ));
+            pairs.push((&NODE_DISK_DISCARDED_SECTORS_TOTAL, sectors as f64));
         }
         if let Some(time) = disk.time_discarding {
-            pairs.push((
-                "node_disk_discard_time_seconds_total",
-                time as f64 / 1000.0,
-                MetricType::Counter,
-            ));
+            pairs.push((&NODE_DISK_DISCARD_TIME_SECONDS_TOTAL, time as f64 / 1000.0));
         }
 
         // Flushes (fsyncs) — available on kernels >= 5.5.
         if let Some(flushes) = disk.flushes {
-            pairs.push((
-                "node_disk_flush_requests_total",
-                flushes as f64,
-                MetricType::Counter,
-            ));
+            pairs.push((&NODE_DISK_FLUSH_REQUESTS_TOTAL, flushes as f64));
         }
         if let Some(time) = disk.time_flushing {
             pairs.push((
-                "node_disk_flush_requests_time_seconds_total",
+                &NODE_DISK_FLUSH_REQUESTS_TIME_SECONDS_TOTAL,
                 time as f64 / 1000.0,
-                MetricType::Counter,
             ));
         }
 
@@ -101,12 +75,8 @@ pub fn collect(cache: &mut LabelCache, filter: &Regex) -> Result<Vec<Metric>> {
         labels.insert("device".into(), disk.name.clone());
         let labels = cache.intern(labels);
 
-        for (name, value, mtype) in &pairs {
-            let metric = match mtype {
-                MetricType::Gauge => Metric::gauge(name, *value, labels.clone()),
-                MetricType::Counter => Metric::counter(name, *value, labels.clone()),
-            };
-            metrics.push(metric);
+        for (family, value) in &pairs {
+            metrics.push(family.sample(*value, labels.clone()));
         }
     }
 

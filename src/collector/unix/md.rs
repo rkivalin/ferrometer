@@ -2,6 +2,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::collector::families::{
+    NODE_MD_BLOCKS, NODE_MD_BLOCKS_SYNCED, NODE_MD_CHUNK_SIZE_BYTES, NODE_MD_DEGRADED,
+    NODE_MD_DISK_BAD_BLOCKS, NODE_MD_DISK_ERRORS_TOTAL, NODE_MD_DISK_SIZE_BYTES, NODE_MD_DISK_SLOT,
+    NODE_MD_DISK_STATE, NODE_MD_DISK_UNACKNOWLEDGED_BAD_BLOCKS, NODE_MD_DISKS,
+    NODE_MD_DISKS_REQUIRED, NODE_MD_INFO, NODE_MD_LAST_SYNC_ACTION, NODE_MD_MISMATCH_CNT,
+    NODE_MD_STATE, NODE_MD_SYNC_SPEED_BYTES,
+};
 use crate::collector::label_cache::LabelCache;
 use crate::error::Result;
 use crate::signal::{Labels, Metric};
@@ -62,20 +69,20 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
             info.insert(attr.into(), value);
         }
     }
-    out.push(Metric::gauge("node_md_info", 1.0, cache.intern(info)));
+    out.push(NODE_MD_INFO.sample(1.0, cache.intern(info)));
 
-    for (attr, name) in [
+    for (attr, family) in [
         // Number of members missing or failed. 0 on a healthy array — this is
         // the series to alert on.
-        ("degraded", "node_md_degraded"),
-        ("raid_disks", "node_md_disks_required"),
+        ("degraded", &NODE_MD_DEGRADED),
+        ("raid_disks", &NODE_MD_DISKS_REQUIRED),
         // Sectors that disagreed during the last check. Non-zero means the
         // mirrors/parity diverged; only meaningful once a scrub has run.
-        ("mismatch_cnt", "node_md_mismatch_cnt"),
-        ("chunk_size", "node_md_chunk_size_bytes"),
+        ("mismatch_cnt", &NODE_MD_MISMATCH_CNT),
+        ("chunk_size", &NODE_MD_CHUNK_SIZE_BYTES),
     ] {
         if let Some(value) = read_u64(&md.join(attr)) {
-            out.push(Metric::gauge(name, value as f64, cache.intern(labels(&[]))));
+            out.push(family.sample(value as f64, cache.intern(labels(&[]))));
         }
     }
 
@@ -86,11 +93,7 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
         .and_then(|dev| read_u64(&dev.join("size")))
         .map(|sectors| sectors / 2);
     if let Some(blocks) = blocks {
-        out.push(Metric::gauge(
-            "node_md_blocks",
-            blocks as f64,
-            cache.intern(labels(&[])),
-        ));
+        out.push(NODE_MD_BLOCKS.sample(blocks as f64, cache.intern(labels(&[]))));
     }
 
     // While a sync runs, `sync_completed` is "<done> / <total>" in sectors;
@@ -103,22 +106,14 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
         .map(|(done, _)| done / 2)
         .or(blocks);
     if let Some(synced) = synced {
-        out.push(Metric::gauge(
-            "node_md_blocks_synced",
-            synced as f64,
-            cache.intern(labels(&[])),
-        ));
+        out.push(NODE_MD_BLOCKS_SYNCED.sample(synced as f64, cache.intern(labels(&[]))));
     }
 
     // Also "none" when idle. Reported as 0 rather than dropped so a rebuild
     // rate panel doesn't gap between syncs. Kernel units are KiB/s.
     if let Some(raw) = read_string(&md.join("sync_speed")) {
         let kib = raw.parse::<u64>().unwrap_or(0);
-        out.push(Metric::gauge(
-            "node_md_sync_speed_bytes",
-            (kib * 1024) as f64,
-            cache.intern(labels(&[])),
-        ));
+        out.push(NODE_MD_SYNC_SPEED_BYTES.sample((kib * 1024) as f64, cache.intern(labels(&[]))));
     }
 
     let array_state = read_string(&md.join("array_state"));
@@ -128,11 +123,7 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
         // an alert rule never faces an absent series.
         for state in MD_STATES {
             let value = if *state == current { 1.0 } else { 0.0 };
-            out.push(Metric::gauge(
-                "node_md_state",
-                value,
-                cache.intern(labels(&[("state", state)])),
-            ));
+            out.push(NODE_MD_STATE.sample(value, cache.intern(labels(&[("state", state)]))));
         }
     }
 
@@ -140,11 +131,9 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
     // has finished since boot. Single series with the action as a label, as
     // the cpu collector does for the scaling governor.
     if let Some(action) = read_string(&md.join("last_sync_action")) {
-        out.push(Metric::gauge(
-            "node_md_last_sync_action",
-            1.0,
-            cache.intern(labels(&[("action", &action)])),
-        ));
+        out.push(
+            NODE_MD_LAST_SYNC_ACTION.sample(1.0, cache.intern(labels(&[("action", &action)]))),
+        );
     }
 
     let mut tally = BTreeMap::from([("active", 0u64), ("failed", 0), ("spare", 0)]);
@@ -164,58 +153,44 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
             // The raw sysfs flags, one series each: in_sync, faulty, spare,
             // write_mostly, blocked, want_replacement, journal, ...
             for flag in state.split(',').map(str::trim).filter(|f| !f.is_empty()) {
-                out.push(Metric::gauge(
-                    "node_md_disk_state",
-                    1.0,
-                    cache.intern(disk_labels(&[("state", flag)])),
-                ));
+                out.push(
+                    NODE_MD_DISK_STATE.sample(1.0, cache.intern(disk_labels(&[("state", flag)]))),
+                );
             }
         }
 
         // Read errors md corrected without evicting the device. A rising count
         // is an early warning that SMART often misses.
         if let Some(errors) = read_u64(&dir.join("errors")) {
-            out.push(Metric::counter(
-                "node_md_disk_errors_total",
-                errors as f64,
-                cache.intern(disk_labels(&[])),
-            ));
+            out.push(
+                NODE_MD_DISK_ERRORS_TOTAL.sample(errors as f64, cache.intern(disk_labels(&[]))),
+            );
         }
 
         if let Some(kib) = read_u64(&dir.join("size")) {
-            out.push(Metric::gauge(
-                "node_md_disk_size_bytes",
-                (kib * 1024) as f64,
-                cache.intern(disk_labels(&[])),
-            ));
+            out.push(
+                NODE_MD_DISK_SIZE_BYTES.sample((kib * 1024) as f64, cache.intern(disk_labels(&[]))),
+            );
         }
 
         // "none" for a spare holding no raid role; -1 keeps the series present
         // across a member going spare and back.
         if let Some(raw) = read_string(&dir.join("slot")) {
             let slot = raw.parse::<i64>().unwrap_or(-1);
-            out.push(Metric::gauge(
-                "node_md_disk_slot",
-                slot as f64,
-                cache.intern(disk_labels(&[])),
-            ));
+            out.push(NODE_MD_DISK_SLOT.sample(slot as f64, cache.intern(disk_labels(&[]))));
         }
 
         // One line per bad range, empty on a healthy member.
-        for (attr, name) in [
-            ("bad_blocks", "node_md_disk_bad_blocks"),
+        for (attr, family) in [
+            ("bad_blocks", &NODE_MD_DISK_BAD_BLOCKS),
             (
                 "unacknowledged_bad_blocks",
-                "node_md_disk_unacknowledged_bad_blocks",
+                &NODE_MD_DISK_UNACKNOWLEDGED_BAD_BLOCKS,
             ),
         ] {
             if let Some(content) = read_string(&dir.join(attr)) {
                 let count = content.lines().filter(|l| !l.trim().is_empty()).count();
-                out.push(Metric::gauge(
-                    name,
-                    count as f64,
-                    cache.intern(disk_labels(&[])),
-                ));
+                out.push(family.sample(count as f64, cache.intern(disk_labels(&[]))));
             }
         }
     }
@@ -223,11 +198,7 @@ fn collect_array(cache: &mut LabelCache, device: &str, md: &Path, out: &mut Vec<
     // Emitted unconditionally, zeros included, so `node_md_disks{state="failed"}
     // > 0` sees a series while the array is still healthy.
     for (state, count) in tally {
-        out.push(Metric::gauge(
-            "node_md_disks",
-            count as f64,
-            cache.intern(labels(&[("state", state)])),
-        ));
+        out.push(NODE_MD_DISKS.sample(count as f64, cache.intern(labels(&[("state", state)]))));
     }
 }
 
@@ -317,6 +288,57 @@ fn read_string(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collector::families;
+
+    #[test]
+    fn reports_each_family_of_md_with_its_labels() {
+        let dir = std::env::temp_dir().join(format!("ferrometer-md-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let md = dir.join("md0/md");
+        let member = md.join("dev-sda1");
+        fs::create_dir_all(&member).unwrap();
+        let files = [
+            ("md0/size", "2097152"),
+            ("md0/md/level", "raid1"),
+            ("md0/md/metadata_version", "1.2"),
+            ("md0/md/uuid", "00000000:00000000:00000000:00000000"),
+            ("md0/md/consistency_policy", "bitmap"),
+            ("md0/md/degraded", "0"),
+            ("md0/md/raid_disks", "2"),
+            ("md0/md/mismatch_cnt", "0"),
+            ("md0/md/chunk_size", "0"),
+            ("md0/md/sync_completed", "none"),
+            ("md0/md/sync_speed", "none"),
+            ("md0/md/array_state", "clean"),
+            ("md0/md/sync_action", "idle"),
+            ("md0/md/last_sync_action", "check"),
+            ("md0/md/dev-sda1/state", "in_sync"),
+            ("md0/md/dev-sda1/errors", "0"),
+            ("md0/md/dev-sda1/size", "1048576"),
+            ("md0/md/dev-sda1/slot", "0"),
+            ("md0/md/dev-sda1/bad_blocks", ""),
+            ("md0/md/dev-sda1/unacknowledged_bad_blocks", ""),
+        ];
+        for (file, content) in files {
+            fs::write(dir.join(file), format!("{content}\n")).unwrap();
+        }
+
+        let mut metrics = Vec::new();
+        collect_array(
+            &mut LabelCache::new(Labels::new()),
+            "md0",
+            &md,
+            &mut metrics,
+        );
+        fs::remove_dir_all(&dir).unwrap();
+
+        let md = families::groups()
+            .into_iter()
+            .find(|(group, _)| *group == "md");
+        let (_, md) = md.unwrap();
+        families::assert_of_families(&metrics, &md);
+        families::assert_each_family(&metrics, &md);
+    }
 
     #[test]
     fn sync_completed_parsing() {

@@ -4,6 +4,10 @@ use nix::sys::statvfs::statvfs;
 use procfs::process::{MountInfo, Process};
 use regex::Regex;
 
+use crate::collector::families::{
+    NODE_FILESYSTEM_AVAIL_BYTES, NODE_FILESYSTEM_FILES, NODE_FILESYSTEM_FILES_FREE,
+    NODE_FILESYSTEM_FREE_BYTES, NODE_FILESYSTEM_SIZE_BYTES,
+};
 use crate::collector::label_cache::LabelCache;
 use crate::error::Result;
 use crate::signal::{Labels, Metric};
@@ -95,31 +99,17 @@ pub async fn collect(
         labels.insert("fstype".into(), mount.fs_type.clone());
         let labels = cache.intern(labels);
 
-        metrics.push(Metric::gauge(
-            "node_filesystem_size_bytes",
-            stat.blocks() as f64 * frsize,
-            labels.clone(),
-        ));
-        metrics.push(Metric::gauge(
-            "node_filesystem_free_bytes",
-            stat.blocks_free() as f64 * frsize,
-            labels.clone(),
-        ));
-        metrics.push(Metric::gauge(
-            "node_filesystem_avail_bytes",
-            stat.blocks_available() as f64 * frsize,
-            labels.clone(),
-        ));
-        metrics.push(Metric::gauge(
-            "node_filesystem_files",
-            stat.files() as f64,
-            labels.clone(),
-        ));
-        metrics.push(Metric::gauge(
-            "node_filesystem_files_free",
-            stat.files_free() as f64,
-            labels,
-        ));
+        metrics
+            .push(NODE_FILESYSTEM_SIZE_BYTES.sample(stat.blocks() as f64 * frsize, labels.clone()));
+        metrics.push(
+            NODE_FILESYSTEM_FREE_BYTES.sample(stat.blocks_free() as f64 * frsize, labels.clone()),
+        );
+        metrics.push(
+            NODE_FILESYSTEM_AVAIL_BYTES
+                .sample(stat.blocks_available() as f64 * frsize, labels.clone()),
+        );
+        metrics.push(NODE_FILESYSTEM_FILES.sample(stat.files() as f64, labels.clone()));
+        metrics.push(NODE_FILESYSTEM_FILES_FREE.sample(stat.files_free() as f64, labels));
     }
 
     Ok(metrics)
