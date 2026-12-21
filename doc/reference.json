@@ -1,0 +1,1828 @@
+{
+  "command_line": {
+    "about": "Sends the metrics of a Linux host and of Prometheus endpoints over OTLP/HTTP, and the host's journal to Loki",
+    "arguments": [
+      {
+        "default": "/etc/ferrometer/config.toml",
+        "global": true,
+        "help": "The configuration file",
+        "long": "config",
+        "short": "c",
+        "value_name": "FILE"
+      },
+      {
+        "global": true,
+        "help": "Log more: -v logs ferrometer's events at debug, -vv at trace, -vvv every event. RUST_LOG takes its place",
+        "long": "verbose",
+        "short": "v"
+      },
+      {
+        "help": "Print help",
+        "long": "help",
+        "short": "h"
+      },
+      {
+        "help": "Print version",
+        "long": "version",
+        "short": "V"
+      }
+    ],
+    "name": "ferrometer",
+    "subcommands": [
+      {
+        "about": "Collect and send the metrics and the logs until SIGTERM or SIGINT",
+        "arguments": [],
+        "name": "run"
+      },
+      {
+        "about": "Check the configuration and print what it has, without replacing its placeholders",
+        "arguments": [],
+        "name": "validate"
+      }
+    ]
+  },
+  "configuration": {
+    "$defs": {
+      "duration": {
+        "description": "A whole number of seconds, minutes or hours, as in `\"30s\"`, `\"5m\"` or `\"1h\"`. Other units, fractions and combinations, such as `\"1d\"`, `\"500ms\"`, `\"1.5h\"` or `\"1h30m\"`, are refused, and so is a number without quotes.",
+        "pattern": "^[0-9]+[smh]$",
+        "type": "string"
+      },
+      "size": {
+        "description": "A whole number of bytes, as in `1000000`, or a string with a unit: `K` or `kB`, `M` or `MB`, `G` or `GB` for powers of 1000, and `KiB`, `MiB` or `GiB` for powers of 1024, in upper or lower case. `\"1M\"` is 1000000 bytes, and `\"4MiB\"` is 4194304.",
+        "minimum": 0,
+        "pattern": "^\\s*[0-9]+\\s*([KkMmGg]([Bb]|[Ii][Bb])?|[Bb])?\\s*$",
+        "type": [
+          "integer",
+          "string"
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The configuration of ferrometer.",
+    "properties": {
+      "instance": {
+        "additionalProperties": false,
+        "description": "The host that ferrometer runs on.",
+        "properties": {
+          "name": {
+            "description": "The name of this host, as in `\"web-1\"`. It can't be empty. Every log entry gets it as the label `instance`, and `${instance.name}` puts it where the configuration names it. The metrics don't carry it unless the configuration puts it there, as a resource attribute or a static label.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "logs": {
+        "additionalProperties": false,
+        "description": "The log shippers, which are optional.",
+        "properties": {
+          "shippers": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "backoff-initial": {
+                  "$ref": "#/$defs/duration",
+                  "default": "1s",
+                  "description": "How long the shipper waits after a request to the sink fails, or a read of the journal fails, before it tries again. The wait doubles with every failure in a row, up to `backoff-max`, and a request that the sink takes ends it. It is refused if it is longer than `backoff-max`."
+                },
+                "backoff-max": {
+                  "$ref": "#/$defs/duration",
+                  "default": "5m",
+                  "description": "The longest wait between two attempts that fail."
+                },
+                "sink": {
+                  "description": "Where the shipper sends its entries.",
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "dependentRequired": {
+                        "client-key-file": [
+                          "client-cert-file"
+                        ],
+                        "password": [
+                          "username"
+                        ],
+                        "password-file": [
+                          "username"
+                        ]
+                      },
+                      "description": "The push API of Grafana Loki.",
+                      "properties": {
+                        "authorization": {
+                          "description": "The whole value of the `Authorization` header, for a scheme that the other settings don't cover, as in `\"Token ${env:API_TOKEN}\"`. It is sent as it is written once its placeholders are replaced.",
+                          "type": "string"
+                        },
+                        "bearer-token": {
+                          "description": "A token that requests carry as `Authorization: Bearer` and the token, written in the configuration. It takes placeholders. It is refused together with `bearer-token-file`.",
+                          "type": "string"
+                        },
+                        "bearer-token-file": {
+                          "description": "A file that holds the bearer token. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. It takes placeholders.",
+                          "type": "string"
+                        },
+                        "ca-cert-file": {
+                          "description": "A file of the certificates of authorities to trust on top of those that the system trusts, in PEM: for an endpoint whose certificate a private authority issued. It works with or without a client certificate. A file that ferrometer can't read or parse stops it when it starts. It takes placeholders.",
+                          "type": "string"
+                        },
+                        "client-cert-file": {
+                          "description": "A file of the client certificate, with the certificates that its issuer needs, in PEM, for mutual TLS. It holds the private key too, unless `client-key-file` names another file. A file that ferrometer can't read, or a key that it can't use, stops it when it starts. It takes placeholders.",
+                          "type": "string"
+                        },
+                        "client-key-file": {
+                          "description": "A file of the private key of `client-cert-file`, in PEM. It is refused without `client-cert-file`. It takes placeholders.",
+                          "type": "string"
+                        },
+                        "endpoint": {
+                          "description": "The URL of Loki, without `/loki/api/v1/push`, which ferrometer adds unless the URL ends with it, as in `\"http://loki.example.com:3100\"`. Slashes at its end are left out.",
+                          "type": "string"
+                        },
+                        "password": {
+                          "description": "The password for Basic authentication, written in the configuration, as in `\"${env:METRICS_PASSWORD}\"`. It takes placeholders. It is refused together with `password-file`.",
+                          "type": "string"
+                        },
+                        "password-file": {
+                          "description": "A file that holds the password for Basic authentication. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. Under the systemd unit, the file is a credential, as in `\"${env:CREDENTIALS_DIRECTORY}/metrics-password\"`. It takes placeholders.",
+                          "type": "string"
+                        },
+                        "type": {
+                          "const": "loki",
+                          "description": "Where the sink sends.",
+                          "type": "string"
+                        },
+                        "username": {
+                          "description": "The user name for HTTP Basic authentication, with `password` or `password-file`. It takes placeholders.\n\nA table uses one way to authenticate at most: Basic authentication, a bearer token, or an `Authorization` header of its own. Settings of two of them together are refused, and so are a user name without a password and a password without a user name. Without any, requests carry no credentials.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "endpoint"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "source": {
+                  "description": "Where the shipper reads its entries.",
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "The systemd journal of the host.",
+                      "properties": {
+                        "batch-max-bytes": {
+                          "$ref": "#/$defs/size",
+                          "default": "1M",
+                          "description": "About how large a batch may grow. `0` sets no limit. A batch ends before an entry that would take it past the limit, and an entry larger than the limit on its own goes in a batch alone. The size is counted from the message, the labels and the metadata of each entry, and comes out a little above that of the request."
+                        },
+                        "batch-size": {
+                          "default": 1000,
+                          "description": "The most entries in a batch. It has to be at least `1`: `0` passes `ferrometer validate`, but then nothing is shipped.",
+                          "format": "uint",
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "batch-wait": {
+                          "$ref": "#/$defs/duration",
+                          "default": "5s",
+                          "description": "How long a batch waits for more entries after its first one. A batch that reaches `batch-size` or `batch-max-bytes` goes at once."
+                        },
+                        "cursor-file": {
+                          "default": "${env:STATE_DIRECTORY}/journal.cursor",
+                          "description": "The file where the shipper keeps its place in the journal, which is `/var/lib/ferrometer/journal.cursor` under the systemd unit by default. It takes placeholders, and its directory is created if it is missing. A file that exists but can't be read stops ferrometer when it starts. Each shipper needs a file of its own.",
+                          "type": "string"
+                        },
+                        "labels": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "default": {
+                            "priority": "PRIORITY",
+                            "unit": "_SYSTEMD_UNIT"
+                          },
+                          "description": "The labels that an entry takes from its fields, as a table of label names and the fields whose values they take. A table in the configuration takes the place of the default as a whole, and an empty one gives no labels from fields. An entry without the field doesn't get the label. ferrometer doesn't check the names: Loki takes the names of Prometheus labels, of letters, digits and `_` and not beginning with a digit, and refuses entries with others.",
+                          "type": "object"
+                        },
+                        "metadata": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "default": {
+                            "boot_id": "_BOOT_ID",
+                            "cmdline": "_CMDLINE",
+                            "hostname": "_HOSTNAME",
+                            "machine_id": "_MACHINE_ID",
+                            "pid": "_PID",
+                            "syslog_facility": "SYSLOG_FACILITY",
+                            "syslog_identifier": "SYSLOG_IDENTIFIER",
+                            "transport": "_TRANSPORT"
+                          },
+                          "description": "The structured metadata that an entry takes from its fields, as a table of names and the fields whose values they take. A table in the configuration takes the place of the default as a whole. An empty one sends no structured metadata, which a Loki that doesn't accept it needs.",
+                          "type": "object"
+                        },
+                        "runtime-only": {
+                          "default": false,
+                          "description": "Whether to read only the journal in `/run/log/journal`, which lasts until the host stops, rather than both it and the one in `/var/log/journal`.",
+                          "type": "boolean"
+                        },
+                        "static-labels": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "default": {},
+                          "description": "Labels that every entry gets, as a table of names and values, such as `{ job = \"journal\" }`. The label `instance`, from `instance.name`, takes the place of a static label of the same name, and a label from `labels` takes the place of both.",
+                          "type": "object"
+                        },
+                        "type": {
+                          "const": "journald",
+                          "description": "What the source reads.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "source",
+                "sink"
+              ],
+              "type": "object"
+            },
+            "description": "A shipper reads log entries from a source and sends them to a sink. Each one has a table of its own, under a name that the configuration chooses, such as `journal`, which ferrometer's log lines use for it, with its source and its sink in tables of their own below it. Shippers are optional, and several can run side by side, each with a cursor file of its own.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "metrics": {
+        "additionalProperties": false,
+        "description": "The collectors and the forwarders of the metrics, at least one of each.",
+        "properties": {
+          "collectors": {
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "The host itself, from `/proc` and `/sys`.",
+                  "properties": {
+                    "collectors": {
+                      "default": [
+                        "cpu",
+                        "memory",
+                        "disk",
+                        "filesystem",
+                        "md",
+                        "hwmon",
+                        "netdev",
+                        "loadavg",
+                        "uname"
+                      ],
+                      "description": "The sub-collectors to run, as a list of their names. A name that isn't one of them is refused. A sub-collector that can't read a file it needs fails the whole collection, which then gives no metrics.",
+                      "items": {
+                        "enum": [
+                          "cpu",
+                          "memory",
+                          "disk",
+                          "filesystem",
+                          "md",
+                          "hwmon",
+                          "netdev",
+                          "loadavg",
+                          "uname"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "disk-devices": {
+                      "default": "^(nvme\\d+n\\d+|sd[a-z]+|vd[a-z]+)$",
+                      "description": "The block devices that the `disk` sub-collector reports, as a regular expression over their names in `/proc/diskstats`. The default takes whole NVMe, SCSI and virtio disks and leaves out their partitions. Adding `md\\\\d+`, as in `\"^(nvme\\\\d+n\\\\d+|sd[a-z]+|vd[a-z]+|md\\\\d+)$\"`, adds the arrays of software RAID. An expression that isn't valid is refused.",
+                      "type": "string"
+                    },
+                    "filesystem-dedupe-devices": {
+                      "default": true,
+                      "description": "Whether the `filesystem` sub-collector reports a device once however many times it is mounted, as with bind mounts. Of the mounts of a device, the one that mounts its root, `/`, is reported, and among several, the first of their mount points in sorted order. With `false`, every mount point is reported.",
+                      "type": "boolean"
+                    },
+                    "filesystem-fs-types": {
+                      "default": "",
+                      "description": "The filesystems that the `filesystem` sub-collector reports, as a regular expression over their types, such as `\"^(ext4|xfs|btrfs)$\"`. The default, `\"\"`, takes every type that isn't always left out. An expression that isn't valid is refused.",
+                      "type": "string"
+                    },
+                    "filesystem-mount-points": {
+                      "default": "",
+                      "description": "The filesystems that the `filesystem` sub-collector reports, as a regular expression over their mount points. The default, `\"\"`, takes every mount point. It applies after the types of filesystems that are always left out. An expression that isn't valid is refused.",
+                      "type": "string"
+                    },
+                    "hwmon-chips": {
+                      "default": "",
+                      "description": "The chips that the `hwmon` sub-collector reports, as a regular expression over their names, the value of the `chip` label. The default, `\"\"`, takes every chip. `\"^nvme\"` keeps the NVMe drives and `\"drivetemp\"` the SATA and SAS drives, and `\"^nvme|drivetemp\"` both. An expression that isn't valid is refused.",
+                      "type": "string"
+                    },
+                    "interval": {
+                      "$ref": "#/$defs/duration",
+                      "default": "15s",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer validate`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
+                    },
+                    "max-runtime": {
+                      "$ref": "#/$defs/duration",
+                      "default": "5s",
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. The system collector reads files that answer at once, but asking for the size of a network filesystem whose server doesn't answer can wait."
+                    },
+                    "net-devices": {
+                      "default": "^(eth|en|wl|bond)",
+                      "description": "The network interfaces that the `netdev` sub-collector reports, as a regular expression over their names. The default takes the names that begin with `eth`, `en`, `wl` or `bond`, which leaves out `lo`, bridges and the interfaces of containers. An expression that isn't valid is refused.",
+                      "type": "string"
+                    },
+                    "static-labels": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "default": {},
+                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
+                      "type": "object"
+                    },
+                    "type": {
+                      "const": "unix",
+                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer validate`, and stops `ferrometer run` at its start.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "dependentRequired": {
+                    "client-key-file": [
+                      "client-cert-file"
+                    ],
+                    "password": [
+                      "username"
+                    ],
+                    "password-file": [
+                      "username"
+                    ]
+                  },
+                  "description": "An endpoint in the Prometheus text format.",
+                  "properties": {
+                    "authorization": {
+                      "description": "The whole value of the `Authorization` header, for a scheme that the other settings don't cover, as in `\"Token ${env:API_TOKEN}\"`. It is sent as it is written once its placeholders are replaced.",
+                      "type": "string"
+                    },
+                    "bearer-token": {
+                      "description": "A token that requests carry as `Authorization: Bearer` and the token, written in the configuration. It takes placeholders. It is refused together with `bearer-token-file`.",
+                      "type": "string"
+                    },
+                    "bearer-token-file": {
+                      "description": "A file that holds the bearer token. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "ca-cert-file": {
+                      "description": "A file of the certificates of authorities to trust on top of those that the system trusts, in PEM: for an endpoint whose certificate a private authority issued. It works with or without a client certificate. A file that ferrometer can't read or parse stops it when it starts. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "client-cert-file": {
+                      "description": "A file of the client certificate, with the certificates that its issuer needs, in PEM, for mutual TLS. It holds the private key too, unless `client-key-file` names another file. A file that ferrometer can't read, or a key that it can't use, stops it when it starts. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "client-key-file": {
+                      "description": "A file of the private key of `client-cert-file`, in PEM. It is refused without `client-cert-file`. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "interval": {
+                      "$ref": "#/$defs/duration",
+                      "default": "15s",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer validate`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
+                    },
+                    "max-runtime": {
+                      "$ref": "#/$defs/duration",
+                      "default": "15s",
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. For a scraper, keep it above `scrape-timeout`: a scrape that `max-runtime` ends gives no `up` sample."
+                    },
+                    "password": {
+                      "description": "The password for Basic authentication, written in the configuration, as in `\"${env:METRICS_PASSWORD}\"`. It takes placeholders. It is refused together with `password-file`.",
+                      "type": "string"
+                    },
+                    "password-file": {
+                      "description": "A file that holds the password for Basic authentication. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. Under the systemd unit, the file is a credential, as in `\"${env:CREDENTIALS_DIRECTORY}/metrics-password\"`. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "scrape-timeout": {
+                      "$ref": "#/$defs/duration",
+                      "default": "10s",
+                      "description": "How long a scrape may take, from the request to the end of the answer. A scrape that takes longer fails, and `up` is `0` for it."
+                    },
+                    "static-labels": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "default": {},
+                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
+                      "type": "object"
+                    },
+                    "type": {
+                      "const": "prometheus",
+                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer validate`, and stops `ferrometer run` at its start.",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "The URL of the endpoint, `http` or `https`, as in `\"http://127.0.0.1:8405/metrics\"`. It is used as it is written. An empty URL is refused.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "username": {
+                      "description": "The user name for HTTP Basic authentication, with `password` or `password-file`. It takes placeholders.\n\nA table uses one way to authenticate at most: Basic authentication, a bearer token, or an `Authorization` header of its own. Settings of two of them together are refused, and so are a user name without a password and a password without a user name. Without any, requests carry no credentials.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "url"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "description": "A collector gathers metrics on an interval. Each one has a table of its own, under a name that the configuration chooses, such as `system` or `haproxy`, which ferrometer's log lines use for it. The configuration needs at least one.",
+            "minProperties": 1,
+            "type": "object"
+          },
+          "forwarders": {
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "dependentRequired": {
+                    "client-key-file": [
+                      "client-cert-file"
+                    ],
+                    "password": [
+                      "username"
+                    ],
+                    "password-file": [
+                      "username"
+                    ]
+                  },
+                  "description": "OTLP over HTTP.",
+                  "properties": {
+                    "authorization": {
+                      "description": "The whole value of the `Authorization` header, for a scheme that the other settings don't cover, as in `\"Token ${env:API_TOKEN}\"`. It is sent as it is written once its placeholders are replaced.",
+                      "type": "string"
+                    },
+                    "backoff-initial": {
+                      "$ref": "#/$defs/duration",
+                      "default": "1s",
+                      "description": "How long the forwarder waits after a request fails before it sends again. The wait doubles with every failure in a row, up to `backoff-max`, and a request that succeeds ends it. It is refused if it is longer than `backoff-max`."
+                    },
+                    "backoff-max": {
+                      "$ref": "#/$defs/duration",
+                      "default": "5m",
+                      "description": "The longest wait between two requests that fail."
+                    },
+                    "bearer-token": {
+                      "description": "A token that requests carry as `Authorization: Bearer` and the token, written in the configuration. It takes placeholders. It is refused together with `bearer-token-file`.",
+                      "type": "string"
+                    },
+                    "bearer-token-file": {
+                      "description": "A file that holds the bearer token. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "buffer-max-metrics": {
+                      "default": 100000,
+                      "description": "How many metrics the forwarder holds while they wait to be sent. Past it, the oldest batches are dropped, without a log line. Each metric in the buffer takes about 60 bytes.",
+                      "format": "uint",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "ca-cert-file": {
+                      "description": "A file of the certificates of authorities to trust on top of those that the system trusts, in PEM: for an endpoint whose certificate a private authority issued. It works with or without a client certificate. A file that ferrometer can't read or parse stops it when it starts. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "client-cert-file": {
+                      "description": "A file of the client certificate, with the certificates that its issuer needs, in PEM, for mutual TLS. It holds the private key too, unless `client-key-file` names another file. A file that ferrometer can't read, or a key that it can't use, stops it when it starts. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "client-key-file": {
+                      "description": "A file of the private key of `client-cert-file`, in PEM. It is refused without `client-cert-file`. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "compression": {
+                      "default": "gzip",
+                      "description": "How the body of a request is compressed.",
+                      "oneOf": [
+                        {
+                          "const": "gzip",
+                          "description": "Compressed with gzip.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "none",
+                          "description": "Not compressed.",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "endpoint": {
+                      "description": "The URL of the receiver's OTLP over HTTP, without `/v1/metrics`, which ferrometer adds unless the URL ends with it. For VictoriaMetrics, `\"http://metrics.example.com:8428/opentelemetry\"` sends to `/opentelemetry/v1/metrics`. Slashes at its end are left out. An empty URL is refused.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "password": {
+                      "description": "The password for Basic authentication, written in the configuration, as in `\"${env:METRICS_PASSWORD}\"`. It takes placeholders. It is refused together with `password-file`.",
+                      "type": "string"
+                    },
+                    "password-file": {
+                      "description": "A file that holds the password for Basic authentication. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. Under the systemd unit, the file is a credential, as in `\"${env:CREDENTIALS_DIRECTORY}/metrics-password\"`. It takes placeholders.",
+                      "type": "string"
+                    },
+                    "request-max-metrics": {
+                      "default": 10000,
+                      "description": "The most metrics that one request carries. A request takes the batches that wait, oldest first, up to this number, and a batch that is larger on its own goes in a request of its own.",
+                      "format": "uint",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "resource-attributes": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "default": {},
+                      "description": "The attributes of the OTLP resource, which every request carries for all its metrics, as a table of names and values, such as `{ \"service.instance.id\" = \"${instance.name}\" }`. Their values take placeholders. A name with a dot is written in quotes. What a receiver does with them is its own: VictoriaMetrics adds them to every series as labels.",
+                      "type": "object"
+                    },
+                    "timeout": {
+                      "$ref": "#/$defs/duration",
+                      "default": "30s",
+                      "description": "How long a request to the receiver may take, from connecting to the end of the answer. A request that takes longer fails and is tried again. At a stop, a forwarder can take this twice."
+                    },
+                    "type": {
+                      "const": "otlphttp",
+                      "description": "How the forwarder sends. `\"otlphttp\"` is the only type.",
+                      "type": "string"
+                    },
+                    "username": {
+                      "description": "The user name for HTTP Basic authentication, with `password` or `password-file`. It takes placeholders.\n\nA table uses one way to authenticate at most: Basic authentication, a bearer token, or an `Authorization` header of its own. Settings of two of them together are refused, and so are a user name without a password and a password without a user name. Without any, requests carry no credentials.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "endpoint"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "description": "A forwarder sends the metrics of every collector to a receiver. Each one has a table of its own, under a name that the configuration chooses, such as `victoriametrics`, which ferrometer's log lines use for it. The configuration needs at least one. With several, each gets every metric and keeps a buffer of its own.",
+            "minProperties": 1,
+            "type": "object"
+          }
+        },
+        "required": [
+          "collectors",
+          "forwarders"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "instance",
+      "metrics"
+    ],
+    "title": "Config",
+    "type": "object"
+  },
+  "environment": [
+    {
+      "help": "Which events ferrometer logs, in place of the levels that `--verbose` sets: a level, such as `debug`, or levels for modules, as in `ferrometer=info,ferrometer::collector::prometheus=debug`.",
+      "name": "RUST_LOG"
+    },
+    {
+      "help": "Set to anything but an empty string, leaves the colors out of ferrometer's log. A log for the journal has none anyway.",
+      "name": "NO_COLOR"
+    },
+    {
+      "help": "Set by systemd for a service whose standard output goes to the journal. While it is set, ferrometer writes its log for the journal: each line with its priority, such as `<6>`, and the module, without the time and the colors.",
+      "name": "JOURNAL_STREAM"
+    },
+    {
+      "help": "Set by systemd to `/var/lib/ferrometer` under the unit. The default `cursor-file` of a log shipper is `${env:STATE_DIRECTORY}/journal.cursor`, so `ferrometer run` stops with an error when a shipper takes the default and the variable isn't set.",
+      "name": "STATE_DIRECTORY"
+    },
+    {
+      "help": "Set by systemd to the directory of the service's credentials when the unit loads any. ferrometer reads it, as any variable, where a setting that takes placeholders names it, as in `password-file = \"${env:CREDENTIALS_DIRECTORY}/metrics-password\"`, which keeps a secret out of the configuration file.",
+      "name": "CREDENTIALS_DIRECTORY"
+    },
+    {
+      "help": "The proxy that requests to an `https` URL go through, as in `http://proxy.example.com:3128`. `https_proxy` is read when it isn't set.",
+      "name": "HTTPS_PROXY"
+    },
+    {
+      "help": "The proxy that requests to an `http` URL go through. `http_proxy` is read when it isn't set.",
+      "name": "HTTP_PROXY"
+    },
+    {
+      "help": "The proxy for the requests that `HTTPS_PROXY` or `HTTP_PROXY` don't give one. `all_proxy` is read when it isn't set.",
+      "name": "ALL_PROXY"
+    },
+    {
+      "help": "The hosts that requests reach without a proxy, separated by commas: names, which take their subdomains too, addresses and networks, as in `127.0.0.1,192.0.2.0/24,example.com`, or `*` for all. `no_proxy` is read when it isn't set.",
+      "name": "NO_PROXY"
+    },
+    {
+      "help": "A file of the certificates of the authorities to trust, in PEM, in place of those of the system, for every HTTP client. A `ca-cert-file` adds to them.",
+      "name": "SSL_CERT_FILE"
+    },
+    {
+      "help": "Directories of the certificates of the authorities to trust, separated by `:`, in place of those of the system, with `SSL_CERT_FILE` or alone.",
+      "name": "SSL_CERT_DIR"
+    }
+  ],
+  "format": 2,
+  "guides": {
+    "command_line": "configuration.md#the-command-line-and-the-environment",
+    "configuration": "configuration.md",
+    "environment": "configuration.md#the-command-line-and-the-environment",
+    "metrics": "metrics.md"
+  },
+  "metrics": [
+    {
+      "help": "Seconds the CPUs spent in each mode.",
+      "labels": [
+        "cpu",
+        "mode"
+      ],
+      "name": "node_cpu_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Current scaled CPU thread frequency in hertz.",
+      "labels": [
+        "cpu"
+      ],
+      "name": "node_cpu_scaling_frequency_hertz",
+      "type": "gauge"
+    },
+    {
+      "help": "Minimum scaled CPU thread frequency in hertz.",
+      "labels": [
+        "cpu"
+      ],
+      "name": "node_cpu_scaling_frequency_min_hertz",
+      "type": "gauge"
+    },
+    {
+      "help": "Maximum scaled CPU thread frequency in hertz.",
+      "labels": [
+        "cpu"
+      ],
+      "name": "node_cpu_scaling_frequency_max_hertz",
+      "type": "gauge"
+    },
+    {
+      "help": "Minimum CPU thread frequency in hertz.",
+      "labels": [
+        "cpu"
+      ],
+      "name": "node_cpu_frequency_min_hertz",
+      "type": "gauge"
+    },
+    {
+      "help": "Maximum CPU thread frequency in hertz.",
+      "labels": [
+        "cpu"
+      ],
+      "name": "node_cpu_frequency_max_hertz",
+      "type": "gauge"
+    },
+    {
+      "help": "Current enabled CPU frequency governor.",
+      "labels": [
+        "cpu",
+        "governor"
+      ],
+      "name": "node_cpu_scaling_governor",
+      "type": "gauge"
+    },
+    {
+      "help": "Number of times this CPU core has been throttled.",
+      "labels": [
+        "cpu",
+        "package"
+      ],
+      "name": "node_cpu_core_throttles_total",
+      "type": "counter"
+    },
+    {
+      "help": "Number of times this CPU package has been throttled.",
+      "labels": [
+        "package"
+      ],
+      "name": "node_cpu_package_throttles_total",
+      "type": "counter"
+    },
+    {
+      "help": "Memory information field MemTotal_bytes.",
+      "labels": [],
+      "name": "node_memory_MemTotal_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field MemFree_bytes.",
+      "labels": [],
+      "name": "node_memory_MemFree_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field MemAvailable_bytes.",
+      "labels": [],
+      "name": "node_memory_MemAvailable_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field Buffers_bytes.",
+      "labels": [],
+      "name": "node_memory_Buffers_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field Cached_bytes.",
+      "labels": [],
+      "name": "node_memory_Cached_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field Dirty_bytes.",
+      "labels": [],
+      "name": "node_memory_Dirty_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field SwapTotal_bytes.",
+      "labels": [],
+      "name": "node_memory_SwapTotal_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field SwapFree_bytes.",
+      "labels": [],
+      "name": "node_memory_SwapFree_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field SwapCached_bytes.",
+      "labels": [],
+      "name": "node_memory_SwapCached_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field Shmem_bytes.",
+      "labels": [],
+      "name": "node_memory_Shmem_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field SReclaimable_bytes.",
+      "labels": [],
+      "name": "node_memory_SReclaimable_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Memory information field SUnreclaim_bytes.",
+      "labels": [],
+      "name": "node_memory_SUnreclaim_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "The total number of reads completed successfully.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_reads_completed_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of bytes read successfully.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_read_bytes_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of seconds spent by all reads.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_read_time_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of writes completed successfully.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_writes_completed_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of bytes written successfully.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_written_bytes_total",
+      "type": "counter"
+    },
+    {
+      "help": "This is the total number of seconds spent by all writes.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_write_time_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "The number of I/Os currently in progress.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_io_now",
+      "type": "gauge"
+    },
+    {
+      "help": "Total seconds spent doing I/Os.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_io_time_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of discards completed successfully.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_discards_completed_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of sectors discarded successfully.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_discarded_sectors_total",
+      "type": "counter"
+    },
+    {
+      "help": "This is the total number of seconds spent by all discards.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_discard_time_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "The total number of flush requests completed successfully",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_flush_requests_total",
+      "type": "counter"
+    },
+    {
+      "help": "This is the total number of seconds spent by all flush requests.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_disk_flush_requests_time_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Filesystem size in bytes.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_size_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Filesystem free space in bytes.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_free_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Filesystem space available to non-root users in bytes.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_avail_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Filesystem total file nodes.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_files",
+      "type": "gauge"
+    },
+    {
+      "help": "Filesystem total free file nodes.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_files_free",
+      "type": "gauge"
+    },
+    {
+      "help": "What the array is, as `1` with the labels that it has.",
+      "labels": [
+        "consistency_policy",
+        "device",
+        "level",
+        "metadata_version",
+        "uuid"
+      ],
+      "name": "node_md_info",
+      "type": "gauge"
+    },
+    {
+      "help": "Number of degraded disks on device.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_degraded",
+      "type": "gauge"
+    },
+    {
+      "help": "Total number of disks of device.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_disks_required",
+      "type": "gauge"
+    },
+    {
+      "help": "Sectors that disagreed at the last check of the array.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_mismatch_cnt",
+      "type": "gauge"
+    },
+    {
+      "help": "The size of a chunk of the array, in bytes.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_chunk_size_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Total number of blocks on device.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_blocks",
+      "type": "gauge"
+    },
+    {
+      "help": "Number of blocks synced on device.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_blocks_synced",
+      "type": "gauge"
+    },
+    {
+      "help": "How fast a sync of the array goes, in bytes per second, `0` when none runs.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_md_sync_speed_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "Indicates the state of md-device.",
+      "labels": [
+        "device",
+        "state"
+      ],
+      "name": "node_md_state",
+      "type": "gauge"
+    },
+    {
+      "help": "The last sync that ran on the array, as `1`, with `idle` until one has run since the host started.",
+      "labels": [
+        "action",
+        "device"
+      ],
+      "name": "node_md_last_sync_action",
+      "type": "gauge"
+    },
+    {
+      "help": "A flag of a member of the array, as `1` for each, such as `in_sync` or `faulty`.",
+      "labels": [
+        "device",
+        "disk",
+        "state"
+      ],
+      "name": "node_md_disk_state",
+      "type": "gauge"
+    },
+    {
+      "help": "Read errors that md corrected on a member without taking it out of the array.",
+      "labels": [
+        "device",
+        "disk"
+      ],
+      "name": "node_md_disk_errors_total",
+      "type": "counter"
+    },
+    {
+      "help": "The size that the array uses of a member, in bytes.",
+      "labels": [
+        "device",
+        "disk"
+      ],
+      "name": "node_md_disk_size_bytes",
+      "type": "gauge"
+    },
+    {
+      "help": "The slot of a member in the array, `-1` for a spare without one.",
+      "labels": [
+        "device",
+        "disk"
+      ],
+      "name": "node_md_disk_slot",
+      "type": "gauge"
+    },
+    {
+      "help": "Ranges of bad blocks recorded on a member.",
+      "labels": [
+        "device",
+        "disk"
+      ],
+      "name": "node_md_disk_bad_blocks",
+      "type": "gauge"
+    },
+    {
+      "help": "Ranges of bad blocks recorded on a member and not yet acknowledged.",
+      "labels": [
+        "device",
+        "disk"
+      ],
+      "name": "node_md_disk_unacknowledged_bad_blocks",
+      "type": "gauge"
+    },
+    {
+      "help": "Number of active/failed/spare disks of device.",
+      "labels": [
+        "device",
+        "state"
+      ],
+      "name": "node_md_disks",
+      "type": "gauge"
+    },
+    {
+      "help": "Annotation metric for human-readable chip names",
+      "labels": [
+        "chip",
+        "chip_name",
+        "disk"
+      ],
+      "name": "node_hwmon_chip_names",
+      "type": "gauge"
+    },
+    {
+      "help": "Label for given chip and sensor",
+      "labels": [
+        "chip",
+        "disk",
+        "label",
+        "sensor"
+      ],
+      "name": "node_hwmon_sensor_label",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for temperature (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_temp_celsius",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for temperature (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_temp_min_celsius",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for temperature (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_temp_max_celsius",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for temperature (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_temp_crit_celsius",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (temp)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_temp_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (temp)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_temp_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for fan revolutions per minute (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_fan_rpm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for fan revolutions per minute (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_fan_min_rpm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for fan revolutions per minute (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_fan_max_rpm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for fan revolutions per minute (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_fan_crit_rpm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (fan)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_fan_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (fan)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_fan_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for voltage (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_in_volts",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for voltage (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_in_min_volts",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for voltage (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_in_max_volts",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for voltage (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_in_crit_volts",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (in)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_in_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (in)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_in_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for current (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_curr_amps",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for current (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_curr_min_amps",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for current (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_curr_max_amps",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for current (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_curr_crit_amps",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (curr)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_curr_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (curr)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_curr_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for power usage in watts (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_power_watt",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for power usage in watts (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_power_min_watt",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for power usage in watts (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_power_max_watt",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for power usage in watts (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_power_crit_watt",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (power)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_power_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (power)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_power_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for joules used so far (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_energy_joule_total",
+      "type": "counter"
+    },
+    {
+      "help": "Hardware monitor for joules used so far (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_energy_min_joule",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for joules used so far (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_energy_max_joule",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for joules used so far (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_energy_crit_joule",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (energy)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_energy_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (energy)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_energy_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for humidity in thousandths of a percent (input)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_humidity",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for humidity in thousandths of a percent (min)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_humidity_min",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for humidity in thousandths of a percent (max)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_humidity_max",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware monitor for humidity in thousandths of a percent (crit)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_humidity_crit",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor alarm status (humidity)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_humidity_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Hardware sensor crit_alarm status (humidity)",
+      "labels": [
+        "chip",
+        "disk",
+        "sensor"
+      ],
+      "name": "node_hwmon_humidity_crit_alarm",
+      "type": "gauge"
+    },
+    {
+      "help": "Network device statistic receive_bytes.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_receive_bytes_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic receive_packets.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_receive_packets_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic receive_errs.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_receive_errs_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic receive_drop.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_receive_drop_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic receive_fifo.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_receive_fifo_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic receive_frame.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_receive_frame_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_bytes.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_bytes_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_packets.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_packets_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_errs.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_errs_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_drop.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_drop_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_fifo.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_fifo_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_colls.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_colls_total",
+      "type": "counter"
+    },
+    {
+      "help": "Network device statistic transmit_carrier.",
+      "labels": [
+        "device"
+      ],
+      "name": "node_network_transmit_carrier_total",
+      "type": "counter"
+    },
+    {
+      "help": "1m load average.",
+      "labels": [],
+      "name": "node_load1",
+      "type": "gauge"
+    },
+    {
+      "help": "5m load average.",
+      "labels": [],
+      "name": "node_load5",
+      "type": "gauge"
+    },
+    {
+      "help": "15m load average.",
+      "labels": [],
+      "name": "node_load15",
+      "type": "gauge"
+    },
+    {
+      "help": "Labeled system information as provided by the uname system call.",
+      "labels": [
+        "machine",
+        "nodename",
+        "release",
+        "sysname",
+        "version"
+      ],
+      "name": "node_uname_info",
+      "type": "gauge"
+    },
+    {
+      "help": "`1` if the last scrape of the endpoint worked, `0` if it failed.",
+      "labels": [
+        "scraper"
+      ],
+      "name": "up",
+      "type": "gauge"
+    },
+    {
+      "help": "How long the last scrape of the endpoint took, in seconds.",
+      "labels": [
+        "scraper"
+      ],
+      "name": "scrape_duration_seconds",
+      "type": "gauge"
+    },
+    {
+      "help": "The samples that the endpoint gave in the last scrape, a histogram or a summary counting as one.",
+      "labels": [
+        "scraper"
+      ],
+      "name": "scrape_samples_scraped",
+      "type": "gauge"
+    }
+  ],
+  "name": "ferrometer",
+  "tables": [
+    {
+      "columns": [
+        {
+          "id": "kind",
+          "title": "Kind"
+        },
+        {
+          "code": true,
+          "id": "field",
+          "title": "Journal field"
+        },
+        {
+          "id": "description",
+          "title": "Description"
+        }
+      ],
+      "description": "What a journal entry takes to Loki besides its message and its time, with the defaults of a source: labels, which make streams, and structured metadata, which doesn't. An entry without a field doesn't get its name. A source's `labels` and `metadata` take the place of the defaults, and its `static-labels` add labels of their own.",
+      "guide": "logs.md#labels",
+      "id": "log-labels",
+      "name_title": "Name",
+      "rows": [
+        {
+          "cells": {
+            "description": "The systemd unit of the entry, such as `ssh.service`.",
+            "field": "_SYSTEMD_UNIT",
+            "kind": "label"
+          },
+          "name": "unit"
+        },
+        {
+          "cells": {
+            "description": "The priority of the entry, a number from `0` for `emerg` to `7` for `debug`.",
+            "field": "PRIORITY",
+            "kind": "label"
+          },
+          "name": "priority"
+        },
+        {
+          "cells": {
+            "description": "The `instance.name` of the configuration, on every entry.",
+            "kind": "label"
+          },
+          "name": "instance"
+        },
+        {
+          "cells": {
+            "description": "The process that logged the entry.",
+            "field": "_PID",
+            "kind": "structured metadata"
+          },
+          "name": "pid"
+        },
+        {
+          "cells": {
+            "description": "The name that the program logs under, such as `sshd`.",
+            "field": "SYSLOG_IDENTIFIER",
+            "kind": "structured metadata"
+          },
+          "name": "syslog_identifier"
+        },
+        {
+          "cells": {
+            "description": "The syslog facility of the entry, as a number.",
+            "field": "SYSLOG_FACILITY",
+            "kind": "structured metadata"
+          },
+          "name": "syslog_facility"
+        },
+        {
+          "cells": {
+            "description": "How the entry reached the journal, such as `journal`, `stdout`, `syslog` or `kernel`.",
+            "field": "_TRANSPORT",
+            "kind": "structured metadata"
+          },
+          "name": "transport"
+        },
+        {
+          "cells": {
+            "description": "The name of the host that logged the entry.",
+            "field": "_HOSTNAME",
+            "kind": "structured metadata"
+          },
+          "name": "hostname"
+        },
+        {
+          "cells": {
+            "description": "The boot of the host that the entry was logged in.",
+            "field": "_BOOT_ID",
+            "kind": "structured metadata"
+          },
+          "name": "boot_id"
+        },
+        {
+          "cells": {
+            "description": "The machine ID of the host.",
+            "field": "_MACHINE_ID",
+            "kind": "structured metadata"
+          },
+          "name": "machine_id"
+        },
+        {
+          "cells": {
+            "description": "The command line of the process that logged the entry.",
+            "field": "_CMDLINE",
+            "kind": "structured metadata"
+          },
+          "name": "cmdline"
+        }
+      ],
+      "title": "Log labels"
+    }
+  ]
+}

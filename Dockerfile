@@ -42,6 +42,7 @@ COPY proto proto
 COPY src src
 COPY tests tests
 COPY examples examples
+COPY doc doc
 # The platforms build at the same time, and cargo's lock on its registry is
 # outside of what BuildKit mounts, so each has a registry cache of its own.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=ferrometer-cargo-registry-$TARGETARCH \

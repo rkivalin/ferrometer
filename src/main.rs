@@ -13,6 +13,18 @@ mod journal_log;
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
 mod log;
 mod pipeline;
+#[cfg(test)]
+#[allow(dead_code)]
+mod reference;
+#[cfg(all(
+    test,
+    feature = "collector-unix",
+    feature = "collector-prometheus",
+    feature = "forwarder-otlphttp",
+    feature = "log-source-journald-systemd",
+    feature = "log-sink-loki"
+))]
+mod reference_data;
 mod shutdown;
 mod signal;
 #[cfg(any(
@@ -202,7 +214,7 @@ async fn spawn_logs(
 
     for (name, shipper_config) in logs_config.shippers {
         let mut extra_static_labels = BTreeMap::new();
-        extra_static_labels.insert("instance".to_string(), instance_name.clone());
+        extra_static_labels.insert(log::INSTANCE_LABEL.to_string(), instance_name.clone());
 
         let source: Box<dyn Source> = match shipper_config.source {
             LogSourceConfig::Journald(cfg) => {

@@ -3,6 +3,7 @@
 !build.rs
 !Cargo.lock
 !Cargo.toml
+!doc
 !examples
 !LICENSE
 !proto

@@ -17,6 +17,8 @@ documentation for operators, and a change that they see, such as a setting,
 a metric, a message of the log that the docs quote or what a command does,
 changes it in the same commit. A change that they have to act on when
 upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
+`doc/reference.json` is made from the code and changes with it, as
+[The reference](#the-reference) says.
 
 ## Layout
 
@@ -30,16 +32,21 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   the request to stop that every task waits for, and `journal_log.rs`
   writes the log in the journal's form, each line with its priority as
   `<N>`, whenever `JOURNAL_STREAM` is set. There is no library crate: the
-  tests in `tests/` run the binary.
+  tests in `tests/` run the binary. `reference.rs` and `reference_data.rs`
+  are built in the tests alone, as [The reference](#the-reference) says.
 - `config.rs` reads the configuration: its tables as types, with their
   defaults and their checks, durations, sizes, and the placeholders
   `${instance.name}`, `${version}`, which is the build's `crate::VERSION`,
   and `${env:VAR}`, which `run` replaces and `validate` leaves as they
   are. A key that no type takes is an error: where a type flattens in the
   settings of authentication and TLS, and serde can't deny unknown fields,
-  its last field, a `DenyUnknownFields`, does. `auth.rs` makes the
-  `Authorization` header from those settings, and `tls.rs` adds the client
-  certificate and the authorities to trust, for every HTTP client.
+  its last field, a `DenyUnknownFields`, does. The types derive the JSON
+  Schema of the file too, with schemars: their doc comments are the
+  descriptions of the settings in the reference, and `#[schemars(...)]`
+  says what serde's attributes don't, such as a duration's text. `auth.rs`
+  makes the `Authorization` header from those settings, and `tls.rs` adds
+  the client certificate and the authorities to trust, for every HTTP
+  client.
 - `pipeline.rs` runs each collector of `collector/` every `interval`, for
   no longer than its `max-runtime`, joins the collections that run at the
   same time into one batch, and hands each batch to every forwarder of
@@ -49,7 +56,10 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   collector, with a file for each sub-collector that its `collectors`
   setting can name, and `collector/prometheus.rs` is the scraper, which
   adds the series `up`, `scrape_duration_seconds` and
-  `scrape_samples_scraped` of its target. `collector/label_cache.rs` lets
+  `scrape_samples_scraped` of its target. `collector/families.rs` is the
+  table of the metrics that the collectors make, each with its name, type,
+  labels and help: a collector makes a metric only from a row of it, with
+  `Family::sample`. `collector/label_cache.rs` lets
   the metrics of a collector share their label sets from one collection to
   the next. `forwarder/otlphttp.rs` keeps the batches in a buffer, sends
   them as OTLP over HTTP and retries with backoff.
@@ -71,13 +81,15 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   unit, `ferrometer.service`, and the configuration, `config.toml`, with
   the settings and their defaults in its comments. A test in `config.rs`
   parses that configuration, so a key in it that ferrometer doesn't know
-  fails, but nothing checks the settings in its comments.
+  fails, and the tests of the reference check it against the schema, with
+  the settings of its comments too.
 - `Dockerfile` builds a release for amd64 and arm64: the binary, its
   archives, and the `.deb` and Arch packages that `release/nfpm.yaml`
   describes, with the maintainer scripts of the `.deb` in `release/deb/`.
   `release/publish.sh` builds a release with it and publishes it, for the
   platforms that `release/publish.conf` names. `.dockerignore` lets only
-  what the build needs into its context.
+  what the build needs into its context, `doc/` and `examples/` among it,
+  which the tests of the reference read.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
   `check`, which installs `protoc` and the headers of libsystemd first and
   runs clippy again without the default features, and builds the release
@@ -233,9 +245,117 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   SIGINT in a second test, and checks that it exits cleanly and logs
   `received shutdown signal` and `shutdown complete`. It needs
   `collector-unix` and `forwarder-otlphttp`, and is empty without them.
-- No test ties `doc/` to the code. A change to a setting, a metric or a
-  message of the log is looked for in `doc/` and in the comments of
-  `examples/config.toml`, and changed there too.
+- The tests of the reference tie `doc/` to the code as far as
+  [The reference](#the-reference) says, and no further. A change to a
+  setting, a metric or a message of the log is looked for in the rest of
+  `doc/` and in the comments of `examples/config.toml`, and changed there
+  too.
+
+## The reference
+
+`doc/reference.json` describes the configuration file, the command line,
+the variables of the environment that ferrometer reads, its metrics and
+the labels of a log entry, for the reference pages of the docs on
+kivalin.dev. It describes a build with the default features, which are all
+of them, and `reference_data.rs` is left out of a build that lacks one.
+These places make it:
+
+- `src/reference.rs` writes it, and its header describes the format,
+  whose version is `FORMAT`. It knows nothing of ferrometer, which gives it
+  what it has, and it is built in the tests alone:
+  `#[cfg(test)] #[allow(dead_code)] mod reference;` in `main.rs`, with
+  clap's `env` feature and `serde_json` among the dev-dependencies.
+  `FORMAT` goes up when a reader of the format before would misread or
+  refuse the file, and not for a member that such a reader can leave alone.
+  The site refuses a format that it doesn't know, so a release that raises
+  `FORMAT` is published once the site reads it.
+- `src/reference_data.rs` gives it ferrometer's parts. The configuration
+  is the JSON Schema that schemars, an ordinary dependency, derives from
+  the types of `config.rs`, which `tidy` spells as the file does, such as
+  the default of a duration as `"15s"`. The command line is
+  `Cli::command()`, so the doc comments of `cli.rs` are its help. The
+  environment is a list written by hand of what ferrometer reads itself or
+  through the crates that it uses: `RUST_LOG`, `NO_COLOR`,
+  `JOURNAL_STREAM`, `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY`, the
+  variables of a proxy, and `SSL_CERT_FILE` and `SSL_CERT_DIR`. The
+  metrics are the families of `collector/families.rs`, with those that
+  `SENSOR_FAMILIES` in `collector/unix/hwmon.rs` makes from its types of
+  sensors and their properties. The table `log-labels` has the defaults of
+  a journal source, `DEFAULT_JOURNAL_LABELS` and `DEFAULT_JOURNAL_METADATA`
+  in `config.rs`, and `INSTANCE_LABEL` of `log/mod.rs`. The guides are
+  `configuration.md`, its section "The command line and the environment"
+  for both, `metrics.md`, and `logs.md#labels` for the table.
+- `collector/families.rs` is the one table of the metrics. A collector
+  makes each metric with `Family::sample` of a row, and a row that no
+  collector uses fails clippy as dead code. Only the scraper writes a
+  `Metric` out in full, for the series that it scrapes.
+
+`FERROMETER_UPDATE_REFERENCE=1 cargo test reference` writes
+`doc/reference.json` again, and runs the other tests of `reference.rs` and
+`reference_data.rs` with it. These tests tie the code, the reference,
+`doc/` and `examples/config.toml` together, and fail with what differs:
+
+- `describes_the_code_in_the_reference`: `doc/reference.json` is the
+  reference that the code makes, to the byte.
+- `has_a_heading_for_each_setting_and_section_of_the_configuration`:
+  `doc/configuration.md` has a heading for each section and setting of the
+  schema, as in `` ### `metrics.collectors.<name>.interval` ``, and none
+  that the schema lacks.
+- `names_each_variable_of_the_environment_in_the_documentation`:
+  `doc/configuration.md` names each variable of the list in code.
+- `has_the_page_and_the_heading_of_each_guide`: each guide is a page of
+  `doc/`, with a heading for its fragment, by the anchor that GitHub gives
+  it.
+- `names_each_metric_in_the_section_of_its_collector`: `doc/metrics.md`
+  names each family in code under the heading of its sub-collector, such
+  as `### cpu`, and those of the scraper under `### Scrape health`.
+- `names_each_label_and_metadata_of_a_log_entry_with_its_field`:
+  `doc/logs.md` names each default label and name of metadata beside its
+  journal field, in one paragraph, item or row of a table, and names the
+  label `instance`, and `doc/configuration.md` has each default as
+  `name = "FIELD"` on a line of its own.
+- `checks_a_configuration_by_the_schema`: a check by the schema, written in
+  the test for the keywords that the schema has, refuses what it should.
+  It fails on a keyword that it doesn't know.
+- `has_an_example_that_names_only_settings_of_the_schema` and
+  `takes_the_settings_and_the_tables_in_the_comments_of_the_example`:
+  `examples/config.toml` fails that check only for the forwarder that it
+  leaves out, and passes it with the settings and the tables of its
+  comments, as `# key = value` and `# [table]`, taken as written.
+- `each_family_has_a_name_of_its_own_and_its_labels_in_order`, in
+  `collector/families.rs`, checks the table. Beside the collectors,
+  `reports_only_the_families_of_the_sub_collectors` collects on the host,
+  `reports_each_family_of_md_with_its_labels` and
+  `reports_each_family_of_hwmon_with_its_labels` on files that the tests
+  make, and `reports_the_families_of_a_scrape` from a scrape that fails:
+  no metric has a label that its family lacks, and md, hwmon and the
+  scraper make each of their families with each of its labels.
+- `spells_a_default_as_the_file_does`, in `config.rs`: a duration or a
+  size as the schema spells its default reads back as the same value.
+
+No test compares the descriptions of the schema with the prose of
+`doc/configuration.md`, the help of `cli.rs` with "The command line and
+the environment", or the help of a metric with `doc/metrics.md`, and
+nothing finds a variable that the code reads and the list leaves out, or a
+label of a family that no metric has on a host without the hardware. So,
+in the same commit:
+
+- a setting, its default or what it does changes its type and doc comment
+  in `config.rs`, its heading and text in `doc/configuration.md`, the
+  comments of `examples/config.toml`, and `doc/reference.json`;
+- an option, a command or the doc comment of one in `cli.rs` changes
+  "The command line and the environment" in `doc/configuration.md`, and
+  `doc/reference.json`;
+- a variable of the environment that ferrometer starts or stops reading
+  changes the list in `reference_data.rs`, the same section, and
+  `doc/reference.json`;
+- a metric, its type, its labels or its help changes its row in
+  `collector/families.rs`, its section of `doc/metrics.md`, and
+  `doc/reference.json`;
+- a default label or name of metadata of a journal source changes
+  `DEFAULT_JOURNAL_LABELS` or `DEFAULT_JOURNAL_METADATA`, "Labels" in
+  `doc/logs.md`, the defaults in `doc/configuration.md`, and
+  `doc/reference.json`.
 
 ## Releases
 

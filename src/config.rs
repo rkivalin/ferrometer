@@ -1,42 +1,62 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-#[derive(Debug, Deserialize)]
+/// The configuration of ferrometer.
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["instance", "metrics"]))]
 pub struct Config {
+    /// The host that ferrometer runs on.
     pub instance: InstanceConfig,
+    /// The collectors and the forwarders of the metrics, at least one of
+    /// each.
     #[serde(default)]
     pub metrics: MetricsConfig,
+    /// The log shippers, which are optional.
     #[serde(default)]
     pub logs: LogsConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub struct InstanceConfig {
+    /// The name of this host, as in `"web-1"`. It can't be empty. Every log
+    /// entry gets it as the label `instance`, and `${instance.name}` puts it
+    /// where the configuration names it. The metrics don't carry it unless
+    /// the configuration puts it there, as a resource attribute or a static
+    /// label.
+    #[schemars(length(min = 1))]
     pub name: String,
 }
 
-/// Shared TLS configuration. Flattened into every component that talks to
-/// an HTTP backend. Orthogonal to AuthConfig: mTLS provides transport
-/// identity, AuthConfig provides per-request credentials; either can be
-/// used alone or together.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// The settings of TLS of an HTTP client, which every table that talks to
+/// an endpoint flattens in beside its own.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(inline)]
 pub struct TlsConfig {
-    /// PEM-encoded client certificate (chain) for mTLS. May also contain
-    /// the private key, in which case `client-key-file` can be omitted.
+    /// A file of the client certificate, with the certificates that its
+    /// issuer needs, in PEM, for mutual TLS. It holds the private key too,
+    /// unless `client-key-file` names another file. A file that ferrometer
+    /// can't read, or a key that it can't use, stops it when it starts. It
+    /// takes placeholders.
     pub client_cert_file: Option<PathBuf>,
-    /// PEM-encoded private key. Optional; defaults to looking inside
-    /// `client-cert-file`.
+    /// A file of the private key of `client-cert-file`, in PEM. It is
+    /// refused without `client-cert-file`. It takes placeholders.
     pub client_key_file: Option<PathBuf>,
-    /// PEM-encoded CA bundle to add to the trust store. Useful for
-    /// trusting a private CA that signed the server's certificate.
+    /// A file of the certificates of authorities to trust on top of those
+    /// that the system trusts, in PEM: for an endpoint whose certificate a
+    /// private authority issued. It works with or without a client
+    /// certificate. A file that ferrometer can't read or parse stops it when
+    /// it starts. It takes placeholders.
     pub ca_cert_file: Option<PathBuf>,
 }
 
@@ -64,23 +84,46 @@ impl TlsConfig {
     }
 }
 
-/// Shared auth configuration. Flattened into every component that talks to
-/// an HTTP backend (OTLP forwarder, Loki sink, Prometheus scraper). Exactly
-/// one of {basic, bearer, authorization} may be set.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// The settings of authentication of an HTTP client, which every table that
+/// talks to an endpoint flattens in beside its own. One way to authenticate
+/// at most may be set: Basic, a bearer token, or a header of its own.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(inline)]
 pub struct AuthConfig {
+    /// The user name for HTTP Basic authentication, with `password` or
+    /// `password-file`. It takes placeholders.
+    ///
+    /// A table uses one way to authenticate at most: Basic authentication,
+    /// a bearer token, or an `Authorization` header of its own. Settings of
+    /// two of them together are refused, and so are a user name without a
+    /// password and a password without a user name. Without any, requests
+    /// carry no credentials.
     pub username: Option<String>,
+    /// The password for Basic authentication, written in the configuration,
+    /// as in `"${env:METRICS_PASSWORD}"`. It takes placeholders. It is
+    /// refused together with `password-file`.
     pub password: Option<String>,
+    /// A file that holds the password for Basic authentication. White space
+    /// at its ends is left out. ferrometer reads it once, when it starts,
+    /// and a file that it can't read stops it. Under the systemd unit, the
+    /// file is a credential, as in
+    /// `"${env:CREDENTIALS_DIRECTORY}/metrics-password"`. It takes
+    /// placeholders.
     pub password_file: Option<PathBuf>,
+    /// A token that requests carry as `Authorization: Bearer` and the token,
+    /// written in the configuration. It takes placeholders. It is refused
+    /// together with `bearer-token-file`.
     pub bearer_token: Option<String>,
+    /// A file that holds the bearer token. White space at its ends is left
+    /// out. ferrometer reads it once, when it starts, and a file that it
+    /// can't read stops it. It takes placeholders.
     pub bearer_token_file: Option<PathBuf>,
-    /// Full Authorization header value. Escape hatch for digest, custom
-    /// schemes, etc. Composes with `${env:VAR}` for things like
-    /// `authorization = "Bearer ${env:OTLP_TOKEN}"`.
+    /// The whole value of the `Authorization` header, for a scheme that the
+    /// other settings don't cover, as in `"Token ${env:API_TOKEN}"`. It is
+    /// sent as it is written once its placeholders are replaced.
     pub authorization: Option<String>,
 }
-
 impl AuthConfig {
     /// Structural validation. Run at config load.
     pub fn validate(&self, ctx: &str) -> Result<()> {
@@ -169,41 +212,66 @@ impl<'de> Deserialize<'de> for DenyUnknownFields {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline, extend("required" = ["collectors", "forwarders"]))]
 pub struct MetricsConfig {
+    /// A collector gathers metrics on an interval. Each one has a table of
+    /// its own, under a name that the configuration chooses, such as
+    /// `system` or `haproxy`, which ferrometer's log lines use for it. The
+    /// configuration needs at least one.
     #[serde(default)]
+    #[schemars(extend("minProperties" = 1))]
     pub collectors: HashMap<String, CollectorConfig>,
+    /// A forwarder sends the metrics of every collector to a receiver. Each
+    /// one has a table of its own, under a name that the configuration
+    /// chooses, such as `victoriametrics`, which ferrometer's log lines use
+    /// for it. The configuration needs at least one. With several, each gets
+    /// every metric and keeps a buffer of its own.
     #[serde(default)]
+    #[schemars(extend("minProperties" = 1))]
     pub forwarders: HashMap<String, ForwarderConfig>,
 }
 
-// Logs: shippers map, each entry pairs one source with one sink.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(inline)]
 pub struct LogsConfig {
+    /// A shipper reads log entries from a source and sends them to a sink.
+    /// Each one has a table of its own, under a name that the configuration
+    /// chooses, such as `journal`, which ferrometer's log lines use for it,
+    /// with its source and its sink in tables of their own below it.
+    /// Shippers are optional, and several can run side by side, each with a
+    /// cursor file of its own.
     #[serde(default)]
     pub shippers: HashMap<String, ShipperConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(inline)]
 pub struct ShipperConfig {
+    /// Where the shipper reads its entries.
     pub source: LogSourceConfig,
+    /// Where the shipper sends its entries.
     pub sink: LogSinkConfig,
-    /// Exponential backoff for failed ships. Doubles on each consecutive
-    /// failure up to `backoff-max`; resets on success. Owned here (not on
-    /// the sink) because the retry loop lives in the shipper and is
-    /// sink-agnostic.
+    /// How long the shipper waits after a request to the sink fails, or a
+    /// read of the journal fails, before it tries again. The wait doubles
+    /// with every failure in a row, up to `backoff-max`, and a request that
+    /// the sink takes ends it. It is refused if it is longer than
+    /// `backoff-max`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_shipper_backoff_initial"
     )]
+    #[schemars(with = "DurationText")]
     pub backoff_initial: Duration,
+    /// The longest wait between two attempts that fail.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_shipper_backoff_max"
     )]
+    #[schemars(with = "DurationText")]
     pub backoff_max: Duration,
 }
 
@@ -215,73 +283,108 @@ fn default_shipper_backoff_max() -> Duration {
     Duration::from_secs(300)
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[schemars(inline, transform = tag("What the source reads."))]
 pub enum LogSourceConfig {
+    /// The systemd journal of the host.
     Journald(JournaldSourceConfig),
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(inline)]
 #[cfg_attr(
     not(all(feature = "log-source-journald-systemd", feature = "log-sink-loki")),
     allow(dead_code)
 )]
 pub struct JournaldSourceConfig {
+    /// The most entries in a batch. It has to be at least `1`: `0` passes
+    /// `ferrometer validate`, but then nothing is shipped.
     #[serde(default = "default_journald_batch_size")]
+    #[schemars(range(min = 1))]
     pub batch_size: usize,
-    /// Approximate upper bound on the encoded size of one batch. A batch is
-    /// closed as soon as adding the next entry would exceed this, regardless
-    /// of `batch_size`, so that a backlog of large entries can never grow
-    /// into a request the sink rejects outright (Loki's gRPC limit is 4 MiB).
-    /// Accepts a plain byte count or a string with a K/M/G suffix (SI,
-    /// powers of 1000; `KiB`/`MiB`/`GiB` are binary). Set to 0 to disable.
+    /// About how large a batch may grow. `0` sets no limit. A batch ends
+    /// before an entry that would take it past the limit, and an entry
+    /// larger than the limit on its own goes in a batch alone. The size is
+    /// counted from the message, the labels and the metadata of each entry,
+    /// and comes out a little above that of the request.
     #[serde(
         deserialize_with = "deserialize_byte_size",
         default = "default_journald_batch_max_bytes"
     )]
+    #[schemars(with = "SizeText")]
     pub batch_max_bytes: usize,
+    /// How long a batch waits for more entries after its first one. A batch
+    /// that reaches `batch-size` or `batch-max-bytes` goes at once.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_journald_batch_wait"
     )]
+    #[schemars(with = "DurationText")]
     pub batch_wait: Duration,
+    /// The file where the shipper keeps its place in the journal, which is
+    /// `/var/lib/ferrometer/journal.cursor` under the systemd unit by
+    /// default. It takes placeholders, and its directory is created if it
+    /// is missing. A file that exists but can't be read stops ferrometer
+    /// when it starts. Each shipper needs a file of its own.
     #[serde(default = "default_journald_cursor_file")]
     pub cursor_file: PathBuf,
+    /// Whether to read only the journal in `/run/log/journal`, which lasts
+    /// until the host stops, rather than both it and the one in
+    /// `/var/log/journal`.
     #[serde(default)]
     pub runtime_only: bool,
-    /// label-name → journal-field. The journal-field's value becomes the
-    /// label's value on each entry; entries missing the field get no such
-    /// label. Produces stream labels (low cardinality).
+    /// The labels that an entry takes from its fields, as a table of label
+    /// names and the fields whose values they take. A table in the
+    /// configuration takes the place of the default as a whole, and an empty
+    /// one gives no labels from fields. An entry without the field doesn't
+    /// get the label. ferrometer doesn't check the names: Loki takes the
+    /// names of Prometheus labels, of letters, digits and `_` and not
+    /// beginning with a digit, and refuses entries with others.
     #[serde(default = "default_journald_labels")]
     pub labels: std::collections::BTreeMap<String, String>,
-    /// Static labels added to every entry regardless of source fields.
+    /// Labels that every entry gets, as a table of names and values, such as
+    /// `{ job = "journal" }`. The label `instance`, from `instance.name`,
+    /// takes the place of a static label of the same name, and a label from
+    /// `labels` takes the place of both.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
-    /// metadata-name → journal-field. Per-entry, not stream-generating.
+    /// The structured metadata that an entry takes from its fields, as a
+    /// table of names and the fields whose values they take. A table in the
+    /// configuration takes the place of the default as a whole. An empty one
+    /// sends no structured metadata, which a Loki that doesn't accept it
+    /// needs.
     #[serde(default = "default_journald_metadata")]
     pub metadata: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[schemars(inline, transform = tag("Where the sink sends."))]
 pub enum LogSinkConfig {
+    /// The push API of Grafana Loki.
     Loki(LokiSinkConfig),
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(inline, deny_unknown_fields, transform = needs_another)]
 #[cfg_attr(
     not(all(feature = "log-source-journald-systemd", feature = "log-sink-loki")),
     allow(dead_code)
 )]
 pub struct LokiSinkConfig {
+    /// The URL of Loki, without `/loki/api/v1/push`, which ferrometer adds
+    /// unless the URL ends with it, as in `"http://loki.example.com:3100"`.
+    /// Slashes at its end are left out.
     pub endpoint: String,
     #[serde(flatten)]
     pub auth: AuthConfig,
     #[serde(flatten)]
     pub tls: TlsConfig,
     #[serde(flatten)]
+    #[schemars(skip)]
     _unknown: DenyUnknownFields,
 }
 
@@ -306,69 +409,164 @@ fn default_journald_cursor_file() -> PathBuf {
     PathBuf::from("${env:STATE_DIRECTORY}/journal.cursor")
 }
 
+/// A label or a name of structured metadata that a journal entry gets by
+/// default, with the field of the entry whose value it takes.
+pub struct EntryField {
+    /// The name of the label or of the structured metadata.
+    pub name: &'static str,
+    /// The field of the journal entry.
+    pub field: &'static str,
+    /// What it holds, for the reference.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub help: &'static str,
+}
+
+/// The labels that a journal source takes from the fields of an entry
+/// unless its `labels` says otherwise.
+pub const DEFAULT_JOURNAL_LABELS: [EntryField; 2] = [
+    EntryField {
+        name: "unit",
+        field: "_SYSTEMD_UNIT",
+        help: "The systemd unit of the entry, such as `ssh.service`.",
+    },
+    EntryField {
+        name: "priority",
+        field: "PRIORITY",
+        help: "The priority of the entry, a number from `0` for `emerg` to `7` for `debug`.",
+    },
+];
+
+/// The structured metadata that a journal source takes from the fields of
+/// an entry unless its `metadata` says otherwise.
+pub const DEFAULT_JOURNAL_METADATA: [EntryField; 8] = [
+    EntryField {
+        name: "pid",
+        field: "_PID",
+        help: "The process that logged the entry.",
+    },
+    EntryField {
+        name: "syslog_identifier",
+        field: "SYSLOG_IDENTIFIER",
+        help: "The name that the program logs under, such as `sshd`.",
+    },
+    EntryField {
+        name: "syslog_facility",
+        field: "SYSLOG_FACILITY",
+        help: "The syslog facility of the entry, as a number.",
+    },
+    EntryField {
+        name: "transport",
+        field: "_TRANSPORT",
+        help: "How the entry reached the journal, such as `journal`, `stdout`, `syslog` or \
+               `kernel`.",
+    },
+    EntryField {
+        name: "hostname",
+        field: "_HOSTNAME",
+        help: "The name of the host that logged the entry.",
+    },
+    EntryField {
+        name: "boot_id",
+        field: "_BOOT_ID",
+        help: "The boot of the host that the entry was logged in.",
+    },
+    EntryField {
+        name: "machine_id",
+        field: "_MACHINE_ID",
+        help: "The machine ID of the host.",
+    },
+    EntryField {
+        name: "cmdline",
+        field: "_CMDLINE",
+        help: "The command line of the process that logged the entry.",
+    },
+];
+
 fn default_journald_labels() -> std::collections::BTreeMap<String, String> {
-    [("unit", "_SYSTEMD_UNIT"), ("priority", "PRIORITY")]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
+    DEFAULT_JOURNAL_LABELS
+        .iter()
+        .map(|each| (each.name.to_string(), each.field.to_string()))
         .collect()
 }
 
 fn default_journald_metadata() -> std::collections::BTreeMap<String, String> {
-    [
-        ("pid", "_PID"),
-        ("syslog_identifier", "SYSLOG_IDENTIFIER"),
-        ("syslog_facility", "SYSLOG_FACILITY"),
-        ("transport", "_TRANSPORT"),
-        ("hostname", "_HOSTNAME"),
-        ("boot_id", "_BOOT_ID"),
-        ("machine_id", "_MACHINE_ID"),
-        ("cmdline", "_CMDLINE"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
+    DEFAULT_JOURNAL_METADATA
+        .iter()
+        .map(|each| (each.name.to_string(), each.field.to_string()))
+        .collect()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[schemars(
+    inline,
+    transform = tag(
+        "What the collector reads. Any other type is refused. A type that the build of \
+         ferrometer leaves out passes `ferrometer validate`, and stops `ferrometer run` at its \
+         start."
+    )
+)]
 pub enum CollectorConfig {
+    /// The host itself, from `/proc` and `/sys`.
     Unix(UnixCollectorConfig),
+    /// An endpoint in the Prometheus text format.
     Prometheus(PrometheusCollectorConfig),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(inline, deny_unknown_fields, transform = needs_another)]
 #[cfg_attr(not(feature = "collector-prometheus"), allow(dead_code))]
 pub struct PrometheusCollectorConfig {
+    /// The URL of the endpoint, `http` or `https`, as in
+    /// `"http://127.0.0.1:8405/metrics"`. It is used as it is written. An
+    /// empty URL is refused.
+    #[schemars(length(min = 1))]
     pub url: String,
+    /// How often the collector collects. It has to be at least `"1s"`:
+    /// `"0s"` passes `ferrometer validate`, but `ferrometer run` then hangs
+    /// at its start and doesn't stop on a signal. A collection that is still
+    /// running when the next one is due delays it, so the collections of one
+    /// collector never overlap, and the ones that were due meanwhile are
+    /// skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
     )]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub interval: Duration,
-    /// HTTP request timeout used by the scraper's reqwest client. The
-    /// scheduler's hard deadline (`max_runtime`) should be >= this.
+    /// How long a scrape may take, from the request to the end of the
+    /// answer. A scrape that takes longer fails, and `up` is `0` for it.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_prometheus_scrape_timeout"
     )]
+    #[schemars(with = "DurationText")]
     pub scrape_timeout: Duration,
-    /// Scheduler-level hard deadline. Defaults generously above
-    /// `scrape_timeout` to leave room for connection setup, body read,
-    /// and parsing.
+    /// How long a collection may take. A collection that takes longer is
+    /// ended and gives no metrics, and ferrometer logs `collector exceeded
+    /// max_runtime, aborted` at `warn`. For a scraper, keep it above
+    /// `scrape-timeout`: a scrape that `max-runtime` ends gives no `up`
+    /// sample.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_prometheus_max_runtime"
     )]
+    #[schemars(with = "DurationText")]
     pub max_runtime: Duration,
     #[serde(flatten)]
     pub auth: AuthConfig,
     #[serde(flatten)]
     pub tls: TlsConfig,
-    /// Static labels added to every scraped metric. Nothing is auto-injected.
+    /// Labels that every metric of the collector gets, as a table of names
+    /// and values, such as `{ job = "haproxy", role = "edge" }`. A static
+    /// label takes the place of a label of the same name that a metric has,
+    /// whether ferrometer made it or scraped it. ferrometer adds no label of
+    /// its own, such as the name of the host.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
     #[serde(flatten)]
+    #[schemars(skip)]
     _unknown: DenyUnknownFields,
 }
 
@@ -380,48 +578,86 @@ fn default_prometheus_max_runtime() -> Duration {
     Duration::from_secs(15)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(inline)]
 #[cfg_attr(not(feature = "collector-unix"), allow(dead_code))]
 pub struct UnixCollectorConfig {
+    /// How often the collector collects. It has to be at least `"1s"`:
+    /// `"0s"` passes `ferrometer validate`, but `ferrometer run` then hangs
+    /// at its start and doesn't stop on a signal. A collection that is still
+    /// running when the next one is due delays it, so the collections of one
+    /// collector never overlap, and the ones that were due meanwhile are
+    /// skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
     )]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub interval: Duration,
-    /// Hard deadline: if the collect call exceeds this, the scheduler aborts
-    /// the task. `/proc` reads are effectively instant; the default leaves
-    /// generous headroom for statvfs on stale network mounts.
+    /// How long a collection may take. A collection that takes longer is
+    /// ended and gives no metrics, and ferrometer logs `collector exceeded
+    /// max_runtime, aborted` at `warn`. The system collector reads files
+    /// that answer at once, but asking for the size of a network filesystem
+    /// whose server doesn't answer can wait.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_unix_max_runtime"
     )]
+    #[schemars(with = "DurationText")]
     pub max_runtime: Duration,
+    /// The block devices that the `disk` sub-collector reports, as a regular
+    /// expression over their names in `/proc/diskstats`. The default takes
+    /// whole NVMe, SCSI and virtio disks and leaves out their partitions.
+    /// Adding `md\\d+`, as in `"^(nvme\\d+n\\d+|sd[a-z]+|vd[a-z]+|md\\d+)$"`,
+    /// adds the arrays of software RAID. An expression that isn't valid is
+    /// refused.
     #[serde(default = "default_disk_devices")]
     pub disk_devices: String,
+    /// The network interfaces that the `netdev` sub-collector reports, as a
+    /// regular expression over their names. The default takes the names that
+    /// begin with `eth`, `en`, `wl` or `bond`, which leaves out `lo`, bridges
+    /// and the interfaces of containers. An expression that isn't valid is
+    /// refused.
     #[serde(default = "default_net_devices")]
     pub net_devices: String,
-    /// Include-regex over mountpoints. Empty (the default) matches all;
-    /// applied on top of the hardcoded pseudo-fs floor.
+    /// The filesystems that the `filesystem` sub-collector reports, as a
+    /// regular expression over their mount points. The default, `""`, takes
+    /// every mount point. It applies after the types of filesystems that are
+    /// always left out. An expression that isn't valid is refused.
     #[serde(default)]
     pub filesystem_mount_points: String,
-    /// Include-regex over filesystem types. Empty (the default) matches all;
-    /// applied on top of the hardcoded pseudo-fs floor.
+    /// The filesystems that the `filesystem` sub-collector reports, as a
+    /// regular expression over their types, such as `"^(ext4|xfs|btrfs)$"`.
+    /// The default, `""`, takes every type that isn't always left out. An
+    /// expression that isn't valid is refused.
     #[serde(default)]
     pub filesystem_fs_types: String,
-    /// Collapse bind mounts / multiple mountpoints sharing one block device
-    /// down to a single canonical entry. Default true.
+    /// Whether the `filesystem` sub-collector reports a device once however
+    /// many times it is mounted, as with bind mounts. Of the mounts of a
+    /// device, the one that mounts its root, `/`, is reported, and among
+    /// several, the first of their mount points in sorted order. With
+    /// `false`, every mount point is reported.
     #[serde(default = "default_true")]
     pub filesystem_dedupe_devices: bool,
-    /// Include-regex over hwmon chip labels. Empty (the default) matches all;
-    /// a host with many sensor chips can narrow to e.g. "^(nvme|drivetemp)".
+    /// The chips that the `hwmon` sub-collector reports, as a regular
+    /// expression over their names, the value of the `chip` label. The
+    /// default, `""`, takes every chip. `"^nvme"` keeps the NVMe drives and
+    /// `"drivetemp"` the SATA and SAS drives, and `"^nvme|drivetemp"` both.
+    /// An expression that isn't valid is refused.
     #[serde(default)]
     pub hwmon_chips: String,
+    /// The sub-collectors to run, as a list of their names. A name that
+    /// isn't one of them is refused. A sub-collector that can't read a file
+    /// it needs fails the whole collection, which then gives no metrics.
     #[serde(default = "default_unix_collectors")]
+    #[schemars(transform = sub_collector_names)]
     pub collectors: Vec<String>,
-    /// Static labels added to every emitted metric. Nothing is auto-injected;
-    /// to carry an `instance`-like identifier prefer the forwarder's
-    /// resource-attributes config (OTel semantic convention).
+    /// Labels that every metric of the collector gets, as a table of names
+    /// and values, such as `{ job = "haproxy", role = "edge" }`. A static
+    /// label takes the place of a label of the same name that a metric has,
+    /// whether ferrometer made it or scraped it. ferrometer adds no label of
+    /// its own, such as the name of the host.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
 }
@@ -434,54 +670,92 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[schemars(
+    inline,
+    transform = tag("How the forwarder sends. `\"otlphttp\"` is the only type.")
+)]
 pub enum ForwarderConfig {
+    /// OTLP over HTTP.
     Otlphttp(OtlphttpForwarderConfig),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(inline, deny_unknown_fields, transform = needs_another)]
 #[cfg_attr(not(feature = "forwarder-otlphttp"), allow(dead_code))]
 pub struct OtlphttpForwarderConfig {
+    /// The URL of the receiver's OTLP over HTTP, without `/v1/metrics`,
+    /// which ferrometer adds unless the URL ends with it. For
+    /// VictoriaMetrics, `"http://metrics.example.com:8428/opentelemetry"`
+    /// sends to `/opentelemetry/v1/metrics`. Slashes at its end are left
+    /// out. An empty URL is refused.
+    #[schemars(length(min = 1))]
     pub endpoint: String,
     #[serde(flatten)]
     pub auth: AuthConfig,
     #[serde(flatten)]
     pub tls: TlsConfig,
+    /// How the body of a request is compressed.
     #[serde(default)]
     pub compression: Compression,
+    /// How long a request to the receiver may take, from connecting to the
+    /// end of the answer. A request that takes longer fails and is tried
+    /// again. At a stop, a forwarder can take this twice.
     #[serde(deserialize_with = "deserialize_duration", default = "default_timeout")]
+    #[schemars(with = "DurationText")]
     pub timeout: Duration,
+    /// How many metrics the forwarder holds while they wait to be sent.
+    /// Past it, the oldest batches are dropped, without a log line. Each
+    /// metric in the buffer takes about 60 bytes.
     #[serde(default = "default_buffer_max_metrics")]
+    #[schemars(range(min = 1))]
     pub buffer_max_metrics: usize,
+    /// The most metrics that one request carries. A request takes the
+    /// batches that wait, oldest first, up to this number, and a batch that
+    /// is larger on its own goes in a request of its own.
     #[serde(default = "default_request_max_metrics")]
+    #[schemars(range(min = 1))]
     pub request_max_metrics: usize,
+    /// How long the forwarder waits after a request fails before it sends
+    /// again. The wait doubles with every failure in a row, up to
+    /// `backoff-max`, and a request that succeeds ends it. It is refused if
+    /// it is longer than `backoff-max`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_backoff_initial"
     )]
+    #[schemars(with = "DurationText")]
     pub backoff_initial: Duration,
+    /// The longest wait between two requests that fail.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_backoff_max"
     )]
+    #[schemars(with = "DurationText")]
     pub backoff_max: Duration,
-    /// Resource attributes attached to the OTLP Resource message (as opposed
-    /// to per-datapoint attributes, which are the metric labels themselves).
-    /// Values may contain placeholders (`${instance.name}`, `${version}`,
-    /// `${env:VAR}`) resolved at config load time.
+    /// The attributes of the OTLP resource, which every request carries for
+    /// all its metrics, as a table of names and values, such as
+    /// `{ "service.instance.id" = "${instance.name}" }`. Their values take
+    /// placeholders. A name with a dot is written in quotes. What a receiver
+    /// does with them is its own: VictoriaMetrics adds them to every series
+    /// as labels.
     #[serde(default)]
     pub resource_attributes: std::collections::BTreeMap<String, String>,
     #[serde(flatten)]
+    #[schemars(skip)]
     _unknown: DenyUnknownFields,
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[schemars(inline)]
 pub enum Compression {
+    /// Compressed with gzip.
     #[default]
     Gzip,
+    /// Not compressed.
     None,
 }
 
@@ -499,21 +773,22 @@ fn default_net_devices() -> String {
     "^(eth|en|wl|bond)".into()
 }
 
+/// The sub-collectors of the system collector, by the names that its
+/// `collectors` setting takes, in the order that it runs them by default.
+pub const SUB_COLLECTORS: [&str; 9] = [
+    "cpu",
+    "memory",
+    "disk",
+    "filesystem",
+    "md",
+    "hwmon",
+    "netdev",
+    "loadavg",
+    "uname",
+];
+
 fn default_unix_collectors() -> Vec<String> {
-    [
-        "cpu",
-        "memory",
-        "disk",
-        "filesystem",
-        "md",
-        "hwmon",
-        "netdev",
-        "loadavg",
-        "uname",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
+    SUB_COLLECTORS.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn default_timeout() -> Duration {
@@ -534,6 +809,109 @@ fn default_backoff_initial() -> Duration {
 
 fn default_backoff_max() -> Duration {
     Duration::from_secs(300)
+}
+
+// JSON Schema
+
+/// The schema of a duration as the file spells it.
+struct DurationText;
+
+impl JsonSchema for DurationText {
+    fn schema_name() -> Cow<'static, str> {
+        "duration".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^[0-9]+[smh]$",
+            "description": "A whole number of seconds, minutes or hours, as in `\"30s\"`, \
+                `\"5m\"` or `\"1h\"`. Other units, fractions and combinations, such as `\"1d\"`, \
+                `\"500ms\"`, `\"1.5h\"` or `\"1h30m\"`, are refused, and so is a number without \
+                quotes.",
+        })
+    }
+}
+
+/// The pattern of a duration that isn't zero.
+const NOT_ZERO: &str = "^0*[1-9][0-9]*[smh]$";
+
+/// The schema of a size as the file spells it.
+struct SizeText;
+
+impl JsonSchema for SizeText {
+    fn schema_name() -> Cow<'static, str> {
+        "size".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": ["integer", "string"],
+            "minimum": 0,
+            "pattern": "^\\s*[0-9]+\\s*([KkMmGg]([Bb]|[Ii][Bb])?|[Bb])?\\s*$",
+            "description": "A whole number of bytes, as in `1000000`, or a string with a unit: \
+                `K` or `kB`, `M` or `MB`, `G` or `GB` for powers of 1000, and `KiB`, `MiB` or \
+                `GiB` for powers of 1024, in upper or lower case. `\"1M\"` is 1000000 bytes, and \
+                `\"4MiB\"` is 4194304.",
+        })
+    }
+}
+
+/// Gives `type`, the tag of the variants of a table, the description `text`.
+fn tag(text: &'static str) -> impl FnMut(&mut Schema) {
+    move |schema: &mut Schema| {
+        let variants = schema.get_mut("oneOf").and_then(|each| each.as_array_mut());
+        for variant in variants.into_iter().flatten() {
+            if let Some(tag) = variant.pointer_mut("/properties/type") {
+                tag["description"] = text.into();
+            }
+        }
+    }
+}
+
+/// Says which settings of authentication and TLS need another: a password
+/// needs a user name, and a client key a client certificate.
+fn needs_another(schema: &mut Schema) {
+    let needs = json_schema!({
+        "password": ["username"],
+        "password-file": ["username"],
+        "client-key-file": ["client-cert-file"],
+    });
+    schema.insert("dependentRequired".into(), needs.to_value());
+}
+
+/// Lists the names of the sub-collectors as the values of the items of a
+/// list.
+fn sub_collector_names(schema: &mut Schema) {
+    if let Some(items) = schema.get_mut("items") {
+        items["enum"] = SUB_COLLECTORS.to_vec().into();
+    }
+}
+
+/// `seconds` as the file spells a duration, in the largest unit that it is
+/// a whole number of: `"15s"`, `"5m"`, `"1h"`.
+#[cfg(test)]
+pub fn spelled_duration(seconds: u64) -> String {
+    match seconds {
+        0 => "0s".to_owned(),
+        s if s.is_multiple_of(3600) => format!("{}h", s / 3600),
+        s if s.is_multiple_of(60) => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}
+
+/// `bytes` as the file spells a size, in the largest unit of powers of 1000
+/// that it is a whole number of: `"1M"`, `"512K"`, `"100"`.
+#[cfg(test)]
+pub fn spelled_size(bytes: u64) -> String {
+    let units = [(1_000_000_000, "G"), (1_000_000, "M"), (1_000, "K")];
+    let unit = units
+        .into_iter()
+        .find(|&(size, _)| bytes > 0 && bytes.is_multiple_of(size));
+    match unit {
+        Some((size, unit)) => format!("{}{unit}", bytes / size),
+        None => bytes.to_string(),
+    }
 }
 
 // Duration parsing
@@ -758,19 +1136,8 @@ impl Config {
         #[cfg(not(feature = "collector-unix"))]
         let _ = config;
 
-        let valid = [
-            "cpu",
-            "memory",
-            "disk",
-            "filesystem",
-            "md",
-            "hwmon",
-            "netdev",
-            "loadavg",
-            "uname",
-        ];
         for c in &config.collectors {
-            if !valid.contains(&c.as_str()) {
+            if !SUB_COLLECTORS.contains(&c.as_str()) {
                 return Err(Error::Config(format!(
                     "collector {name}: unknown sub-collector '{c}'"
                 )));
@@ -991,6 +1358,32 @@ client-key-file = "/etc/ferrometer/client.key"
             let text = format!("{FULL}\n[{table}]\n");
             let err = toml::from_str::<Config>(&text).unwrap_err().to_string();
             assert!(err.contains("unknown field `bogus`"), "[{table}]: {err}");
+        }
+    }
+
+    #[test]
+    fn spells_a_default_as_the_file_does() {
+        for seconds in [0, 1, 5, 15, 60, 90, 300, 3600, 5400, 86_400] {
+            let spelled = spelled_duration(seconds);
+            assert_eq!(parse_duration(&spelled), Ok(Duration::from_secs(seconds)));
+        }
+        assert_eq!(spelled_duration(300), "5m");
+        for bytes in [0, 1, 999, 1000, 1_000_000, 1_048_576, 4_000_000_000] {
+            let spelled = spelled_size(bytes);
+            assert_eq!(parse_byte_size(&spelled), Ok(bytes as usize));
+        }
+        assert_eq!(spelled_size(1_000_000), "1M");
+    }
+
+    #[test]
+    fn gives_each_default_of_a_journal_entry_a_name_of_its_own_and_help() {
+        let defaults = DEFAULT_JOURNAL_LABELS
+            .iter()
+            .chain(&DEFAULT_JOURNAL_METADATA);
+        let mut names = std::collections::BTreeSet::new();
+        for each in defaults {
+            assert!(names.insert(each.name), "{} is there twice", each.name);
+            assert!(!each.help.is_empty(), "{} has no help", each.name);
         }
     }
 
