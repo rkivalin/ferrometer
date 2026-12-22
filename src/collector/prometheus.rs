@@ -181,9 +181,10 @@ impl PrometheusScraper {
             Value::Counter(v) => (v, MetricType::Counter),
             Value::Gauge(v) => (v, MetricType::Gauge),
             Value::Untyped(v) => (v, MetricType::Counter),
-            // Histograms and summaries have multi-field values that don't
-            // fit ferrometer's Gauge/Counter model cleanly. Drop with a
-            // warn-once per scraper to avoid log spam.
+            // The buckets of a histogram and the quantiles of a summary
+            // don't fit ferrometer's Gauge/Counter model cleanly. Each such
+            // sample is dropped with a debug log at every scrape. The parser
+            // gives their `_sum` and `_count` as untyped samples.
             Value::Histogram(_) | Value::Summary(_) => {
                 tracing::debug!(
                     scraper = self.name,
