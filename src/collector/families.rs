@@ -78,7 +78,7 @@ families! {
         "Maximum CPU thread frequency in hertz.",
     NODE_CPU_SCALING_GOVERNOR: Gauge "node_cpu_scaling_governor" ["cpu", "governor"]
         "Current enabled CPU frequency governor.",
-    NODE_CPU_CORE_THROTTLES_TOTAL: Counter "node_cpu_core_throttles_total" ["cpu", "package"]
+    NODE_CPU_CORE_THROTTLES_TOTAL: Counter "node_cpu_core_throttles_total" ["core", "package"]
         "Number of times this CPU core has been throttled.",
     NODE_CPU_PACKAGE_THROTTLES_TOTAL: Counter "node_cpu_package_throttles_total" ["package"]
         "Number of times this CPU package has been throttled.",

@@ -77,7 +77,9 @@ and `hwmon` skip what they can't read instead.
 ### cpu
 
 From `/proc/stat` and `/sys/devices/system/cpu/`. `cpu` is the number of a
-CPU, and `package` the physical package, or socket, that it belongs to.
+CPU, a thread of a core where the processor has several for each. `package`
+is the number of a physical package, or socket, and `core` that of a core
+in its package, which another package can have too.
 
 | Metric | Type | Labels | What |
 | ------ | ---- | ------ | ---- |
@@ -86,7 +88,7 @@ CPU, and `package` the physical package, or socket, that it belongs to.
 | `node_cpu_scaling_frequency_min_hertz`, `node_cpu_scaling_frequency_max_hertz` | gauge | `cpu` | the limits that the frequency governor keeps to |
 | `node_cpu_frequency_min_hertz`, `node_cpu_frequency_max_hertz` | gauge | `cpu` | the limits of the hardware |
 | `node_cpu_scaling_governor` | gauge, `1` | `cpu`, `governor` | the frequency governor |
-| `node_cpu_core_throttles_total` | counter | `cpu`, `package` | times the core was slowed down for its temperature |
+| `node_cpu_core_throttles_total` | counter | `core`, `package` | times the core was slowed down for its temperature, once for all the threads of the core |
 | `node_cpu_package_throttles_total` | counter | `package` | times the package was slowed down for its temperature |
 
 The frequencies and the governor are missing where the kernel doesn't

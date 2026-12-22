@@ -729,7 +729,7 @@
     {
       "help": "Number of times this CPU core has been throttled.",
       "labels": [
-        "cpu",
+        "core",
         "package"
       ],
       "name": "node_cpu_core_throttles_total",

@@ -75,6 +75,12 @@ The release after `0.6.0` is the first of the versions `1.N`:
   changes with the upgrade.
 - **`ferrometer validate` is now `ferrometer config-check`.** There is
   nothing to do: the old name still works.
+- **`node_cpu_core_throttles_total` counts cores.** It has a series for each
+  core, with the labels `package` and `core`, where it had one for each CPU,
+  with `package` and `cpu`. In a dashboard or a rule that selects or groups
+  this metric by `cpu`, write `core`, together with `package` on a host with
+  several processors. A sum over it no longer counts a core once for each of
+  its threads.
 - **More settings are refused.** `ferrometer run` stops at its start with
   one of these. Run `ferrometer config-check` with the new version before
   the upgrade: its message names the table and the setting.
