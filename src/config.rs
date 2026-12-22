@@ -343,15 +343,16 @@ pub struct JournaldSourceConfig {
     /// names and the fields whose values they take. A table in the
     /// configuration takes the place of the default as a whole, and an empty
     /// one gives no labels from fields. An entry without the field doesn't
-    /// get the label. ferrometer doesn't check the names: Loki takes the
-    /// names of Prometheus labels, of letters, digits and `_` and not
-    /// beginning with a digit, and refuses entries with others.
+    /// get the label. The name of a label has letters of ASCII, digits and
+    /// `_`, and doesn't begin with a digit: Loki takes no other, and a
+    /// configuration with one is refused.
     #[serde(default = "default_journald_labels")]
     pub labels: std::collections::BTreeMap<String, String>,
     /// Labels that every entry gets, as a table of names and values, such as
     /// `{ job = "journal" }`. The label `instance`, from `instance.name`,
     /// takes the place of a static label of the same name, and a label from
-    /// `labels` takes the place of both.
+    /// `labels` takes the place of both. The names follow the rule of those
+    /// of `labels`.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
     /// The structured metadata that an entry takes from its fields, as a
@@ -1006,6 +1007,28 @@ fn not_zero(ctx: &str, setting: &str, value: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a table of labels, `setting` of the table that `ctx` names, with
+/// a name that Loki doesn't take. Loki's documentation allows a `:` too, but
+/// its push API refuses a stream that has one in the name of a label.
+fn validate_loki_labels(
+    ctx: &str,
+    setting: &str,
+    labels: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    for name in labels.keys() {
+        let taken = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !taken {
+            return Err(Error::Config(format!(
+                "{ctx}: {setting}: Loki takes no label named '{name}': a name must have only \
+                 ASCII letters, digits and _, and not begin with a digit"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a backoff of zero, and one that starts above its longest wait.
 fn validate_backoff(ctx: &str, initial: Duration, max: Duration) -> Result<()> {
     not_zero(ctx, "backoff-initial", initial)?;
@@ -1150,6 +1173,13 @@ impl Config {
             }
             match &shipper.sink {
                 LogSinkConfig::Loki(c) => {
+                    match &shipper.source {
+                        LogSourceConfig::Journald(source) => {
+                            let ctx = format!("shipper {name} source");
+                            validate_loki_labels(&ctx, "labels", &source.labels)?;
+                            validate_loki_labels(&ctx, "static-labels", &source.static_labels)?;
+                        }
+                    }
                     c.auth.validate(&format!("shipper {name} sink"))?;
                     c.tls.validate(&format!("shipper {name} sink"))?;
                 }
@@ -1682,6 +1712,29 @@ endpoint = "http://127.0.0.1:3100"
         ] {
             assert_taken(source, settings);
         }
+    }
+
+    #[test]
+    fn refuses_a_label_name_that_loki_does_not_take() {
+        let source = "logs.shippers.journal.source";
+        for setting in ["labels", "static-labels"] {
+            for name in ["", "9a", "a.b", "a-b", "a b", "a:b", "é"] {
+                assert_refused(
+                    source,
+                    &format!("{setting} = {{ \"{name}\" = \"PRIORITY\" }}"),
+                    &format!(
+                        "shipper journal source: {setting}: Loki takes no label named '{name}': a \
+                         name must have only ASCII letters, digits and _, and not begin with a \
+                         digit"
+                    ),
+                );
+            }
+            for name in ["a", "_a", "__a__", "Unit9"] {
+                assert_taken(source, &format!("{setting} = {{ {name} = \"PRIORITY\" }}"));
+            }
+            assert_taken(source, &format!("{setting} = {{}}"));
+        }
+        assert_taken(source, "metadata = { \"a.b\" = \"PRIORITY\" }");
     }
 
     #[test]

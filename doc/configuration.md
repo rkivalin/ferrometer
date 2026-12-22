@@ -512,9 +512,9 @@ priority = "PRIORITY"
 
 A table in the configuration takes the place of the default as a whole,
 and an empty one gives no labels from fields. An entry without the field
-doesn't get the label. ferrometer doesn't check the names: Loki takes the
-names of Prometheus labels, of letters, digits and `_` and not beginning
-with a digit, and refuses entries with others ([Labels](logs.md#labels)).
+doesn't get the label. The name of a label has letters of ASCII, digits and
+`_`, and doesn't begin with a digit: Loki takes no other, and a
+configuration with one is refused ([Labels](logs.md#labels)).
 
 ### `logs.shippers.<name>.source.static-labels`
 
@@ -522,7 +522,7 @@ Labels that every entry gets, as a table of names and values, such as
 `{ job = "journal" }`. Default: none. The label `instance`, from
 [`instance.name`](#instancename), takes the place of a static label of the
 same name, and a label from [`labels`](#logsshippersnamesourcelabels) takes
-the place of both.
+the place of both. The names follow the rule of those of `labels`.
 
 ### `logs.shippers.<name>.source.metadata`
 

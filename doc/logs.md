@@ -73,10 +73,9 @@ the entries of a service whose errors and worse are wanted are
 `{instance="web-1", unit="ssh.service", priority=~"[0-3]"}` in LogQL.
 
 A field with many values, such as `_PID`, makes a stream for each and
-belongs in structured metadata instead. Loki takes label names of letters,
-digits and `_` that don't begin with a digit, and refuses entries with
-other names. ferrometer doesn't check them, so such a name loses every
-entry that has it ([When Loki refuses a batch](#when-loki-refuses-a-batch)).
+belongs in structured metadata instead. Loki takes label names of ASCII
+letters, digits and `_` that don't begin with a digit, and refuses entries
+with other names, so ferrometer refuses a configuration that has one.
 
 ## Structured metadata
 

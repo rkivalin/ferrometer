@@ -89,6 +89,10 @@ The release after `0.6.0` is the first of the versions `1.N`:
     `"10s"`: raise
     [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) above
     `scrape-timeout`, or lower `scrape-timeout`.
+  - A name in [`labels`](configuration.md#logsshippersnamesourcelabels) or
+    `static-labels` of a log shipper with anything but ASCII letters, digits
+    and `_`, or with a digit first. Loki refused every entry with such a
+    label: write a name such as `app_name` in place of `app.name`.
 - **The source has no `PKGBUILD` and no `debian` folder any more**, and no
   `CHANGELOG.md`: the notes of a release are in its tag and on its page on
   GitHub. Where `makepkg -si` built the package from a checkout, install

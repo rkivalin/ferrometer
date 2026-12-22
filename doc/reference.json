@@ -206,7 +206,7 @@
                             "priority": "PRIORITY",
                             "unit": "_SYSTEMD_UNIT"
                           },
-                          "description": "The labels that an entry takes from its fields, as a table of label names and the fields whose values they take. A table in the configuration takes the place of the default as a whole, and an empty one gives no labels from fields. An entry without the field doesn't get the label. ferrometer doesn't check the names: Loki takes the names of Prometheus labels, of letters, digits and `_` and not beginning with a digit, and refuses entries with others.",
+                          "description": "The labels that an entry takes from its fields, as a table of label names and the fields whose values they take. A table in the configuration takes the place of the default as a whole, and an empty one gives no labels from fields. An entry without the field doesn't get the label. The name of a label has letters of ASCII, digits and `_`, and doesn't begin with a digit: Loki takes no other, and a configuration with one is refused.",
                           "type": "object"
                         },
                         "metadata": {
@@ -236,7 +236,7 @@
                             "type": "string"
                           },
                           "default": {},
-                          "description": "Labels that every entry gets, as a table of names and values, such as `{ job = \"journal\" }`. The label `instance`, from `instance.name`, takes the place of a static label of the same name, and a label from `labels` takes the place of both.",
+                          "description": "Labels that every entry gets, as a table of names and values, such as `{ job = \"journal\" }`. The label `instance`, from `instance.name`, takes the place of a static label of the same name, and a label from `labels` takes the place of both. The names follow the rule of those of `labels`.",
                           "type": "object"
                         },
                         "type": {
