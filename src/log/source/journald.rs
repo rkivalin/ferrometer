@@ -58,12 +58,12 @@ pub struct JournaldSource {
     /// the journal position monotonic and avoids re-reading the record.
     pending: Option<(LogEntry, Cursor)>,
     batch_wait: Duration,
-    /// Mapping journal_field → label_name. Applied per-entry.
+    /// Mapping label_name → journal_field. Applied per-entry.
     labels_map: BTreeMap<String, String>,
     /// Static labels merged into every LogEntry. Includes entries from config
     /// static_labels plus any extras (e.g. instance) passed at construction.
     static_labels: BTreeMap<String, String>,
-    /// Mapping journal_field → metadata_name. Applied per-entry.
+    /// Mapping metadata_name → journal_field. Applied per-entry.
     metadata_map: BTreeMap<String, String>,
 }
 
