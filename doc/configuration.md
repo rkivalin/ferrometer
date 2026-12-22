@@ -4,7 +4,8 @@ ferrometer reads its configuration from `/etc/ferrometer/config.toml`, or
 from the file that `--config` names. The file is TOML.
 [examples/config.toml](../examples/config.toml) has the settings, most of
 them in comments and set to their defaults, and the packages install it as
-`/etc/ferrometer/config.toml`.
+`/etc/ferrometer/config.toml`. It is a template without a forwarder, which
+`ferrometer config-check` refuses until one is filled in.
 
 - A key that ferrometer doesn't know is an error, and so is a key in the
   wrong table, so that a typo can't pass for a setting.

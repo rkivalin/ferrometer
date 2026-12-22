@@ -1,4 +1,14 @@
-# Ferrometer configuration reference.
+# Ferrometer configuration.
+#
+# This file is a template: ferrometer doesn't start with it as it is, since
+# it has nowhere to send the metrics. Before you start the unit:
+#   - set the name of this host in [instance];
+#   - add a forwarder: uncomment [metrics.forwarders.victoriametrics] below
+#     with its type and endpoint, and set the endpoint to your receiver;
+#   - to ship the journal too, uncomment the [logs.shippers.journal] tables
+#     of the source and the sink, with their type and the sink's endpoint.
+# `ferrometer config-check` then says what is still missing or wrong. It
+# can't tell that a name or an endpoint is still the one of this example.
 #
 # All durations use suffix notation: "15s", "5m", "1h".
 #
@@ -12,8 +22,9 @@
 # examples below reference via ${env:...}.
 
 [instance]
-# Unique name for this host. Use it in resource attributes / static labels;
-# nothing is auto-injected.
+# Unique name for this host. Every log entry gets it as the label
+# `instance`. Metrics don't get it by themselves: put ${instance.name} in the
+# forwarder's resource attributes or in a collector's static labels.
 name = "myhost"
 
 
@@ -50,18 +61,21 @@ hwmon-chips = ""
 # drivetemp module loaded (NVMe works out of the box).
 collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "loadavg", "uname"]
 
-# Static labels added to every emitted metric.
+# Static labels added to every emitted metric, in place of a label of the
+# same name that the metric has.
 # [metrics.collectors.system.static-labels]
 # role = "edge"
 
 
 # Prometheus scraper — pulls a text-exposition /metrics endpoint on an
-# interval. Counter / Gauge / Untyped samples are forwarded; Histogram and
-# Summary are dropped with a debug log. Every tick also emits `up` (1/0),
-# `scrape_duration_seconds` and `scrape_samples_scraped` with the static
-# labels plus scraper="<name>". Scrape failures emit up=0 and no target
-# samples for that tick (no stale last-seen emission); they are logged on
-# transitions only (warn on down, info on recovery).
+# interval. Counters and gauges are forwarded as they are, and samples without
+# a type as counters. Of a histogram or a summary, `_sum` and `_count` are
+# forwarded as counters, and the buckets and quantiles are dropped with a
+# debug log. Every tick also emits `up` (1/0), `scrape_duration_seconds` and
+# `scrape_samples_scraped` with the static labels plus scraper="<name>".
+# Scrape failures emit up=0 and no target samples for that tick (no stale
+# last-seen emission); they are logged on transitions only (warn on down, info
+# on recovery).
 #
 # [metrics.collectors.haproxy]
 # type = "prometheus"
@@ -75,7 +89,8 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # username = "scraper"
 # password-file = "${env:CREDENTIALS_DIRECTORY}/haproxy-password"
 #
-# Static labels merged into every scraped sample.
+# Static labels added to every scraped sample, in place of a label of the
+# same name that the target gives it.
 # [metrics.collectors.haproxy.static-labels]
 # job = "haproxy"
 
@@ -108,7 +123,9 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # compression = "gzip"            # "gzip" or "none"
 # timeout = "30s"                 # HTTP request timeout
 # buffer-max-metrics = 100000     # ring buffer cap; oldest batches drop on
-#                                 # overflow. ~20 MB worst case, ~2 hour outage.
+#                                 # overflow. The default takes about 6 MB when
+#                                 # full, and lasts about 28 minutes of an outage
+#                                 # with 900 metrics every 15 seconds.
 # request-max-metrics = 10000     # cap on metrics merged into a single OTLP request
 # backoff-initial = "1s"          # exponential backoff for failed deliveries;
 # backoff-max = "5m"              # doubles per consecutive failure up to backoff-max.
