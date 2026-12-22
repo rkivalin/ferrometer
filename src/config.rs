@@ -359,7 +359,8 @@ pub struct JournaldSourceConfig {
     /// table of names and the fields whose values they take. A table in the
     /// configuration takes the place of the default as a whole. An empty one
     /// sends no structured metadata, which a Loki that doesn't accept it
-    /// needs.
+    /// needs. A name has at least one ASCII letter or digit: Loki takes no
+    /// other, and a configuration with one is refused.
     #[serde(default = "default_journald_metadata")]
     pub metadata: std::collections::BTreeMap<String, String>,
 }
@@ -1029,6 +1030,25 @@ fn validate_loki_labels(
     Ok(())
 }
 
+/// Refuses a name of structured metadata without an ASCII letter or digit,
+/// such as an empty one. Loki replaces the other characters with `_`, and
+/// answers a request with a name that has nothing else left with 500, so the
+/// shipper would send the same batch forever.
+fn validate_loki_metadata(
+    ctx: &str,
+    metadata: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    for name in metadata.keys() {
+        if !name.contains(|c: char| c.is_ascii_alphanumeric()) {
+            return Err(Error::Config(format!(
+                "{ctx}: metadata: Loki takes no structured metadata named '{name}': a name must \
+                 have an ASCII letter or digit"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a backoff of zero, and one that starts above its longest wait.
 fn validate_backoff(ctx: &str, initial: Duration, max: Duration) -> Result<()> {
     not_zero(ctx, "backoff-initial", initial)?;
@@ -1178,6 +1198,7 @@ impl Config {
                             let ctx = format!("shipper {name} source");
                             validate_loki_labels(&ctx, "labels", &source.labels)?;
                             validate_loki_labels(&ctx, "static-labels", &source.static_labels)?;
+                            validate_loki_metadata(&ctx, &source.metadata)?;
                         }
                     }
                     c.auth.validate(&format!("shipper {name} sink"))?;
@@ -1734,7 +1755,46 @@ endpoint = "http://127.0.0.1:3100"
             }
             assert_taken(source, &format!("{setting} = {{}}"));
         }
-        assert_taken(source, "metadata = { \"a.b\" = \"PRIORITY\" }");
+    }
+
+    #[test]
+    fn refuses_a_name_of_metadata_that_loki_does_not_take() {
+        let source = "logs.shippers.journal.source";
+        for name in ["", " ", "_", "__", "...", "-", ":", "é", "٣"] {
+            assert_refused(
+                source,
+                &format!("metadata = {{ \"{name}\" = \"PRIORITY\" }}"),
+                &format!(
+                    "shipper journal source: metadata: Loki takes no structured metadata named \
+                     '{name}': a name must have an ASCII letter or digit"
+                ),
+            );
+        }
+        assert_refused(
+            source,
+            "metadata = { a = \"PRIORITY\", \"\" = \"_PID\" }",
+            "shipper journal source: metadata: Loki takes no structured metadata named '': a name \
+             must have an ASCII letter or digit",
+        );
+        let long = "n".repeat(2000);
+        for name in [
+            "a",
+            "9",
+            "_a",
+            "é9",
+            "a.b",
+            "a b",
+            "a\\u0001b",
+            "unit",
+            "instance",
+            &long,
+        ] {
+            assert_taken(
+                source,
+                &format!("metadata = {{ \"{name}\" = \"PRIORITY\" }}"),
+            );
+        }
+        assert_taken(source, "metadata = {}");
     }
 
     #[test]

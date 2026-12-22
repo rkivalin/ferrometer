@@ -223,7 +223,7 @@
                             "syslog_identifier": "SYSLOG_IDENTIFIER",
                             "transport": "_TRANSPORT"
                           },
-                          "description": "The structured metadata that an entry takes from its fields, as a table of names and the fields whose values they take. A table in the configuration takes the place of the default as a whole. An empty one sends no structured metadata, which a Loki that doesn't accept it needs.",
+                          "description": "The structured metadata that an entry takes from its fields, as a table of names and the fields whose values they take. A table in the configuration takes the place of the default as a whole. An empty one sends no structured metadata, which a Loki that doesn't accept it needs. A name has at least one ASCII letter or digit: Loki takes no other, and a configuration with one is refused.",
                           "type": "object"
                         },
                         "runtime-only": {

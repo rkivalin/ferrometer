@@ -97,6 +97,12 @@ query can still filter on it. By default,
 and `{instance="web-1"} | syslog_identifier="sshd"` finds the entries of
 `sshd`. An entry without a field doesn't get its name.
 
+Unlike the name of a label, a name here can have any character, as in
+`app.name`, which Loki keeps as `app_name`. But it needs an ASCII letter or
+digit: Loki answers a request with any other name, such as an empty one,
+with `500`, and would get it again and again, so ferrometer refuses a
+configuration that has one.
+
 Loki keeps structured metadata when `allow_structured_metadata` allows it,
 which is the default from Loki 3.0 on, with a `tsdb` index and schema `v13`.
 A Loki that doesn't allow it refuses every entry that has some, and

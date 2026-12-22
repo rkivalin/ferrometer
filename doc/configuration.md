@@ -543,7 +543,9 @@ cmdline = "_CMDLINE"
 
 A table in the configuration takes the place of the default as a whole. An
 empty one sends no structured metadata, which a Loki that doesn't accept
-it needs ([Structured metadata](logs.md#structured-metadata)).
+it needs. A name has at least one ASCII letter or digit: Loki takes no
+other, and a configuration with one is refused ([Structured
+metadata](logs.md#structured-metadata)).
 
 ## `[logs.shippers.<name>.sink]`
 

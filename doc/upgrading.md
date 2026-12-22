@@ -109,6 +109,10 @@ The release after `0.6.0` is the first of the versions `1.N`:
     `static-labels` of a log shipper with anything but ASCII letters, digits
     and `_`, or with a digit first. Loki refused every entry with such a
     label: write a name such as `app_name` in place of `app.name`.
+  - A name in [`metadata`](configuration.md#logsshippersnamesourcemetadata)
+    of a log shipper without an ASCII letter or digit, such as `""` or
+    `"_"`. Loki answered every request that had it with `500`, and the
+    shipper got no further: give it a name such as `pid`, or remove it.
 - **The source has no `PKGBUILD` and no `debian` folder any more**, and no
   `CHANGELOG.md`: the notes of a release are in its tag and on its page on
   GitHub. Where `makepkg -si` built the package from a checkout, install
