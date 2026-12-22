@@ -37,7 +37,8 @@ mod tls;
 #[cfg(feature = "forwarder-otlphttp")]
 mod proto;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
@@ -63,11 +64,45 @@ const VERSION: &str = match option_env!("FERROMETER_VERSION") {
 /// failed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(45);
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
+    let journal = journal_log::is_journal(
+        std::io::stderr(),
+        std::env::var_os("JOURNAL_STREAM").as_deref(),
+    );
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if journal && error.use_stderr() => {
+            report(&error.render().to_string(), journal);
+            return ExitCode::from(error.exit_code() as u8);
+        }
+        Err(error) => error.exit(),
+    };
+    match execute(cli, journal) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report(&format!("Error: {error:?}"), journal);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes the error that ends the process to standard error, in the form of
+/// the journal if `journal` says that it is the journal's stream. An error
+/// that can't be written is lost, and the exit status still tells of it.
+fn report(error: &str, journal: bool) {
+    let text = if journal {
+        journal_log::error_lines(error.trim_end())
+    } else {
+        format!("{error}\n")
+    };
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+fn execute(cli: Cli, journal: bool) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(cli, journal));
     // Dropping the runtime would wait for blocking-pool threads for as long
     // as they take (a statvfs on a dead mount, a DNS lookup). Nothing they
     // do matters once we are exiting, so do not let them hold up the stop.
@@ -75,7 +110,7 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run(cli: Cli, journal: bool) -> anyhow::Result<()> {
     // Install ring as the default rustls crypto provider. We link rustls
     // with `ring` (all-Rust, no C toolchain) and `rustls-no-provider` at the
     // reqwest layer, so reqwest's ClientBuilder would otherwise fail at
@@ -88,8 +123,6 @@ async fn run() -> anyhow::Result<()> {
     ))]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let cli = Cli::parse();
-
     let filter = match cli.verbose {
         0 => "ferrometer=info",
         1 => "ferrometer=debug",
@@ -97,14 +130,19 @@ async fn run() -> anyhow::Result<()> {
         _ => "trace",
     };
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter));
-    let stdout = std::io::stdout();
-    let subscriber = tracing_subscriber::fmt().with_env_filter(env_filter);
-    if journal_log::is_journal(&stdout, std::env::var_os("JOURNAL_STREAM").as_deref()) {
+    // A line that can't be written is lost. The subscriber would otherwise
+    // report it with eprintln!, which panics when standard error is what
+    // failed.
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(std::io::stderr)
+        .log_internal_errors(false);
+    if journal {
         subscriber
             .with_ansi(false)
             .event_format(journal_log::JournalFormat)
             .init();
-    } else if stdout.is_terminal() {
+    } else if std::io::stderr().is_terminal() {
         // The default has colors unless NO_COLOR is set.
         subscriber.init();
     } else {

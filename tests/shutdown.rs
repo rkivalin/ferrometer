@@ -65,10 +65,10 @@ endpoint = "http://127.0.0.1:{port}"
         .arg("-c")
         .arg(&config)
         .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let lines = stdout_lines(&mut child);
+    let lines = stderr_lines(&mut child);
     let deadline = Instant::now() + DEADLINE;
     let mut output = Vec::new();
 
@@ -80,7 +80,7 @@ endpoint = "http://127.0.0.1:{port}"
 
     signal::kill(Pid::from_raw(child.id() as i32), signal).unwrap();
 
-    // Stdout closes when the process is gone.
+    // Stderr closes when the process is gone.
     read_lines(&lines, deadline, &mut output, None);
     if Instant::now() >= deadline {
         let _ = child.kill();
@@ -102,11 +102,11 @@ endpoint = "http://127.0.0.1:{port}"
     }
 }
 
-fn stdout_lines(child: &mut Child) -> Receiver<String> {
-    let stdout = child.stdout.take().unwrap();
+fn stderr_lines(child: &mut Child) -> Receiver<String> {
+    let stderr = child.stderr.take().unwrap();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if tx.send(line).is_err() {
                 break;
             }

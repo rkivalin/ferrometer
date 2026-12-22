@@ -266,13 +266,13 @@ logs it and tries again.
 
 ## ferrometer's own log
 
-ferrometer logs to standard output, which the journal keeps under systemd:
+ferrometer logs to standard error, which the journal keeps under systemd:
 
 ```sh
 journalctl -u ferrometer
 ```
 
-When its standard output is the stream to the journal that systemd names
+When its standard error is the stream to the journal that systemd names
 in `JOURNAL_STREAM`, ferrometer writes each line with no time of its own
 and with its level as the syslog priority, which the journal takes for the
 entry's own: `error` is `err`, `warn` is `warning`, `info` is `info`, and
@@ -293,18 +293,25 @@ such as a `forward failed` with the page that a proxy answered, is several
 entries, all with the priority of the message.
 
 Everywhere else a line has the time and the level, also when a service
-sends the output of ferrometer to a file or a pipe. On a terminal it has
-colors too, unless `NO_COLOR` is set:
+sends the standard error of ferrometer to a file or a pipe. On a terminal it
+has colors too, unless `NO_COLOR` is set:
 
 ```text
 2026-12-20T22:36:06.884137Z  INFO ferrometer::pipeline: pipeline started collectors=1 forwarders=1
 ```
 
-The error that ferrometer exits with when it can't start, as in `Error:
-config error: at least one forwarder must be configured`, is the exception:
-it has no priority, and the journal keeps it at the default of the unit,
-`info`, where `-p warning` doesn't show it. `systemctl status ferrometer`
-and `journalctl -u ferrometer` do.
+The error that ferrometer exits with, such as when it can't start, goes to
+standard error too, without a time or a level: `Error: config error: at
+least one forwarder must be configured`. In the journal each of its lines
+has the priority `err`, so `journalctl -u ferrometer -p err` shows it.
+
+Standard output has only what a command prints as its result, such as the
+line of `ferrometer config-check`, and stays empty in a run. To keep the log
+of a run in a shell, redirect standard error:
+
+```sh
+ferrometer run 2> ferrometer.log
+```
 
 ferrometer logs at `info` and above by default. `--verbose`, or `RUST_LOG`
 in the environment, logs more ([The command line and the

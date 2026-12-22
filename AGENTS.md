@@ -23,7 +23,7 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
 ## Layout
 
 - `src/main.rs` is the command line. It sets up ferrometer's own log, which
-  goes to standard output, loads the configuration, and runs the metrics
+  goes to standard error, loads the configuration, and runs the metrics
   pipeline and each log shipper as tasks on tokio's single-threaded
   runtime, in a `LocalSet`, as the journal source isn't `Send`. A task that
   fails ends the process with an error, for systemd to restart it, and
@@ -31,7 +31,9 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   `cli.rs` has the arguments, `shutdown.rs` turns SIGTERM and SIGINT into
   the request to stop that every task waits for, and `journal_log.rs`
   writes the log in the journal's form, each line with its priority as
-  `<N>`, when standard output is the stream that `JOURNAL_STREAM` names.
+  `<N>`, when standard error is the stream that `JOURNAL_STREAM` names.
+  The error that ends the process has that form there too. Standard output
+  is for what a command prints as its result.
   There is no library crate: the tests in `tests/` run the binary.
   `reference.rs` and `reference_data.rs` are built in the tests alone, as
   [The reference](#the-reference) says.
@@ -233,7 +235,7 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
 - The stand-in checks nothing of what it gets. A change to what goes over
   the wire is tried against the receiver itself, such as VictoriaMetrics or
   Loki, run on `127.0.0.1` as well.
-- The log has the journal's form only when standard output is the stream
+- The log has the journal's form only when standard error is the stream
   that `JOURNAL_STREAM` names, and the usual form in a shell that merely
   inherits the variable. A transient service of the user shows what the
   journal makes of it, until `systemctl --user stop ferrometer-dev`:
@@ -260,10 +262,13 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   `received shutdown signal` and `shutdown complete`. It needs
   `collector-unix` and `forwarder-otlphttp`, and is empty without them.
 - `tests/log.rs` runs ferrometer against a receiver of its own on
-  `127.0.0.1` that answers with an error of two lines, with standard output
+  `127.0.0.1` that answers with an error of two lines, with standard error
   on a socket that `JOURNAL_STREAM` names, on one that it doesn't, on a
   pipe and on a pseudoterminal, and checks the form of the log and its
-  colors. It needs the same features as `tests/shutdown.rs`.
+  colors, and that standard output stays empty. It also checks the error
+  that ends ferrometer, on such a socket and on a pipe, that the result of a
+  command goes to standard output, and that a run goes on when nothing reads
+  its log. It needs the same features as `tests/shutdown.rs`.
 - The tests of the reference tie `doc/` to the code as far as
   [The reference](#the-reference) says, and no further. A change to a
   setting, a metric or a message of the log is looked for in the rest of

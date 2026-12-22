@@ -1,5 +1,5 @@
 //! ferrometer's own log in the form that the journal takes from the standard
-//! output of a service: each line starts with its syslog priority as `<N>`,
+//! error of a service: each line starts with its syslog priority as `<N>`,
 //! as sd-daemon(3) says, and has no time, no level and no colors. The
 //! journal keeps a time of its own for each entry, and removes the prefix.
 
@@ -12,6 +12,9 @@ use std::os::unix::fs::MetadataExt;
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, format::Writer};
 use tracing_subscriber::registry::LookupSpan;
+
+/// The syslog priority `err`.
+const ERR: u8 = 3;
 
 /// Formats an event as `<N>target: fields`. The journal makes an entry of
 /// each line, so each further line of an event with newlines in it starts
@@ -30,7 +33,7 @@ where
         event: &Event<'_>,
     ) -> fmt::Result {
         let priority = match *event.metadata().level() {
-            Level::ERROR => 3,                // err
+            Level::ERROR => ERR,
             Level::WARN => 4,                 // warning
             Level::INFO => 6,                 // info
             Level::DEBUG | Level::TRACE => 7, // debug
@@ -38,11 +41,21 @@ where
         let mut text = format!("{}: ", event.metadata().target());
         ctx.field_format()
             .format_fields(Writer::new(&mut text), event)?;
-        for line in text.split('\n') {
-            writeln!(writer, "<{priority}>{line}")?;
-        }
-        Ok(())
+        write_lines(&mut writer, priority, &text)
     }
+}
+
+/// The error that ends the process, `text`, as the journal takes it: each
+/// of its lines with the priority `err`.
+pub fn error_lines(text: &str) -> String {
+    let mut lines = String::new();
+    write_lines(&mut lines, ERR, text).expect("a string takes every line");
+    lines
+}
+
+fn write_lines(writer: &mut impl fmt::Write, priority: u8, text: &str) -> fmt::Result {
+    text.split('\n')
+        .try_for_each(|line| writeln!(writer, "<{priority}>{line}"))
 }
 
 /// Whether `stream` is the stream of the journal that `journal_stream`, the
@@ -129,6 +142,15 @@ mod tests {
              <4>\n\
              <4><b>bad gateway</b>\n\
              <4> attempt=1\n"
+        );
+    }
+
+    #[test]
+    fn starts_each_line_of_the_last_error_with_the_priority() {
+        assert_eq!(error_lines("Error: boom"), "<3>Error: boom\n");
+        assert_eq!(
+            error_lines("Error: boom\n\nCaused by:\n    bang"),
+            "<3>Error: boom\n<3>\n<3>Caused by:\n<3>    bang\n"
         );
     }
 

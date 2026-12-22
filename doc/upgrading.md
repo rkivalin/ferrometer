@@ -76,6 +76,15 @@ The release after `0.6.0` is the first of the versions `1.N`:
 - **`ferrometer validate` is now `ferrometer config-check`.** The old name
   is gone, and fails as an unknown command: write `config-check` where a
   script or a unit has `validate`.
+- **The log goes to standard error.** It went to standard output, where
+  `ferrometer run > ferrometer.log` and `ferrometer run | grep WARN` no
+  longer catch it: write `ferrometer run 2> ferrometer.log` and
+  `ferrometer run 2>&1 | grep WARN`. In a unit or a drop-in that sets
+  `StandardOutput=` and `StandardError=` to different places, set
+  `StandardError=` to where the log goes. Under the unit of the packages the
+  journal has the log as before, and the error that ferrometer exits with has
+  the priority `err` there, where it had `info`
+  ([ferrometer's own log](production.md#ferrometers-own-log)).
 - **`node_cpu_core_throttles_total` counts cores.** It has a series for each
   core, with the labels `package` and `core`, where it had one for each CPU,
   with `package` and `cpu`. In a dashboard or a rule that selects or groups

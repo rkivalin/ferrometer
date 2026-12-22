@@ -1,7 +1,9 @@
-//! The form of the log that `ferrometer run` writes to its standard output:
+//! The form of the log that `ferrometer run` writes to its standard error:
 //! the journal's when `JOURNAL_STREAM` names that very stream, and the usual
-//! one anywhere else, with colors on a terminal alone. Runs the real binary,
-//! because what matters is the stream that the process has.
+//! one anywhere else, with colors on a terminal alone. The error that ends
+//! ferrometer goes there too, and standard output has only what a command
+//! prints as its result. Runs the real binary, because what matters is the
+//! streams that the process has.
 #![cfg(all(feature = "collector-unix", feature = "forwarder-otlphttp"))]
 
 use std::fs::File;
@@ -10,7 +12,8 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -87,6 +90,151 @@ fn has_colors_on_a_terminal_unless_no_color_is_set() {
     assert_usual_form_without_colors(&output);
 }
 
+#[test]
+fn goes_on_when_nothing_reads_the_log() {
+    let dir = directory("unread");
+    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = configuration(&dir, &receiver);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut child = ferrometer(&["run"], &config)
+        .stdout(Stdio::null())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+
+    receiver.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + DEADLINE;
+    let mut requests = 0;
+    while requests < 2 && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        match receiver.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                refuse(stream);
+                requests += 1;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    let _ = signal::kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM);
+    drop(receiver);
+    let status = child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        requests == 2 && status.success(),
+        "a log that nothing reads ended ferrometer: {status} after {requests} request(s)"
+    );
+}
+
+#[test]
+fn has_the_error_that_ends_it_with_its_priority_on_the_stream_of_the_journal() {
+    let dir = directory("error-journal");
+    let config = dir.join("config.toml");
+    for (text, lines) in REFUSED {
+        std::fs::write(&config, text).unwrap();
+        for command in ["run", "config-check"] {
+            let (output, log) = on_the_stream_of_the_journal(ferrometer(&[command], &config));
+            let expected: String = lines.iter().map(|line| format!("<3>{line}\n")).collect();
+            assert_eq!(log, expected, "the error of `ferrometer {command}`");
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+        }
+    }
+
+    let (output, log) = on_the_stream_of_the_journal(ferrometer(&["rum"], &config));
+    assert!(
+        log.starts_with("<3>error: unrecognized subcommand 'rum'\n")
+            && log.lines().all(|line| line.starts_with("<3>")),
+        "a line of the error of an unknown command lacks its priority:\n{log}"
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn has_the_error_that_ends_it_without_a_priority_anywhere_else() {
+    let dir = directory("error-pipe");
+    let config = dir.join("config.toml");
+    for (text, lines) in REFUSED {
+        std::fs::write(&config, text).unwrap();
+        for command in ["run", "config-check"] {
+            let output = ferrometer(&[command], &config)
+                .env(JOURNAL_STREAM, "1:1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(
+                log.trim_end().lines().collect::<Vec<_>>(),
+                lines,
+                "the error of `ferrometer {command}`"
+            );
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn leaves_the_result_of_a_command_on_standard_output() {
+    let dir = directory("result");
+    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = configuration(&dir, &receiver);
+    for (argument, result) in [
+        (
+            "config-check",
+            "Configuration is valid. 1 collector(s), 1 forwarder(s), 0 log shipper(s) \
+             configured.\n",
+        ),
+        ("--version", "ferrometer "),
+        ("--help", "Sends the metrics of a Linux host"),
+    ] {
+        let (output, log) = on_the_stream_of_the_journal(ferrometer(&[argument], &config));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.starts_with(result),
+            "`{argument}` printed:\n{stdout}"
+        );
+        assert_eq!(log, "", "`{argument}` wrote to standard error");
+        assert!(output.status.success());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Configurations that ferrometer refuses, and the lines of the error.
+const REFUSED: [(&str, &[&str]); 2] = [
+    (
+        "[instance]\nname = \"log-test\"\n",
+        &["Error: config error: at least one collector must be configured"],
+    ),
+    (
+        "[instance]\nnome = \"log-test\"\n",
+        &[
+            "Error: config error: failed to parse config: TOML parse error at line 2, column 1",
+            "  |",
+            "2 | nome = \"log-test\"",
+            "  | ^^^^",
+            "unknown field `nome`, expected `name`",
+        ],
+    ),
+];
+
+/// Runs `command` with its standard error on a socket that `JOURNAL_STREAM`
+/// names, and gives what it wrote there too.
+fn on_the_stream_of_the_journal(mut command: Command) -> (Output, String) {
+    let (mut reader, writer) = UnixStream::pair().unwrap();
+    let writer = File::from(OwnedFd::from(writer));
+    command
+        .env(JOURNAL_STREAM, device_and_inode(&writer))
+        .stderr(writer);
+    let output = command.output().unwrap();
+    drop(command);
+    let mut log = String::new();
+    reader.read_to_string(&mut log).unwrap();
+    (output, log)
+}
+
 const JOURNAL_STREAM: &str = "JOURNAL_STREAM";
 
 fn device_and_inode(stream: &File) -> String {
@@ -105,20 +253,18 @@ fn assert_usual_form_without_colors(output: &str) {
     assert!(!output.contains(ESCAPE), "colors in:\n{output}");
 }
 
-/// What ferrometer logs to `writer`, the other end of `reader`, until its
-/// forwarder has failed on an answer of several lines.
-fn log_of(
-    name: &str,
-    mut reader: impl Read + Send + 'static,
-    writer: File,
-    environment: &[(&str, &str)],
-) -> String {
+/// A new directory for the files of the test `name`.
+fn directory(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("ferrometer-log-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A configuration in `dir` whose forwarder sends to `receiver`.
+fn configuration(dir: &Path, receiver: &TcpListener) -> PathBuf {
     let config = dir.join("config.toml");
-    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
     std::fs::write(
         &config,
         format!(
@@ -139,19 +285,45 @@ endpoint = "http://{}"
         ),
     )
     .unwrap();
-    std::thread::spawn(move || receiver.incoming().flatten().for_each(refuse));
+    config
+}
 
+/// ferrometer with `arguments` and the configuration file `config`, without
+/// the variables that change its log.
+fn ferrometer(arguments: &[&str], config: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ferrometer"));
     command
-        .arg("run")
+        .args(arguments)
         .arg("-c")
-        .arg(&config)
+        .arg(config)
         .env_remove("RUST_LOG")
         .env_remove("NO_COLOR")
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE")
         .env_remove(JOURNAL_STREAM)
-        .env("NO_PROXY", "127.0.0.1")
+        .env("NO_PROXY", "127.0.0.1");
+    command
+}
+
+/// What ferrometer logs to `writer`, the other end of `reader`, until its
+/// forwarder has failed on an answer of several lines. It has to leave its
+/// standard output empty.
+fn log_of(
+    name: &str,
+    mut reader: impl Read + Send + 'static,
+    writer: File,
+    environment: &[(&str, &str)],
+) -> String {
+    let dir = directory(name);
+    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = configuration(&dir, &receiver);
+    std::thread::spawn(move || receiver.incoming().flatten().for_each(refuse));
+
+    let mut command = ferrometer(&["run"], &config);
+    command
         .envs(environment.iter().copied())
-        .stdout(Stdio::from(writer));
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(writer));
     let mut child = command.spawn().unwrap();
     // It holds a copy of `writer`, without which `reader` ends with the child.
     drop(command);
@@ -184,8 +356,13 @@ endpoint = "http://{}"
     if !ended {
         let _ = child.kill();
     }
-    child.wait().unwrap();
+    let stdout = child.wait_with_output().unwrap().stdout;
     std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        stdout.is_empty(),
+        "standard output has:\n{}",
+        String::from_utf8_lossy(&stdout)
+    );
     assert!(
         ended && stopping,
         "ferrometer did not log a failed request and stop:\n{output}"

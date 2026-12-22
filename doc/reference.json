@@ -624,7 +624,7 @@
       "name": "NO_COLOR"
     },
     {
-      "help": "Set by systemd for a service whose output goes to the journal, to the device and the inode of that stream. When they are those of its standard output, ferrometer writes its log for the journal: each line with its priority, such as `<6>`, without the time and the colors.",
+      "help": "Set by systemd for a service whose output goes to the journal, to the device and the inode of that stream. When they are those of its standard error, ferrometer writes its log and the error that it exits with for the journal: each line with its priority, such as `<6>`, without the time and the colors.",
       "name": "JOURNAL_STREAM"
     },
     {

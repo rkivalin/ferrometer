@@ -109,9 +109,9 @@ fn environment() -> Vec<Variable> {
         Variable::new(
             "JOURNAL_STREAM",
             "Set by systemd for a service whose output goes to the journal, to the device and \
-             the inode of that stream. When they are those of its standard output, ferrometer \
-             writes its log for the journal: each line with its priority, such as `<6>`, \
-             without the time and the colors.",
+             the inode of that stream. When they are those of its standard error, ferrometer \
+             writes its log and the error that it exits with for the journal: each line with \
+             its priority, such as `<6>`, without the time and the colors.",
         ),
         Variable::new(
             "STATE_DIRECTORY",
