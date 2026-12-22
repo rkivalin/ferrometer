@@ -11,7 +11,8 @@ a sandboxed systemd service, in about 12 MB of memory.
 - [Configuration](configuration.md): every setting, the placeholders and
   the command line.
 - [Metrics](metrics.md): the system collector and its metrics, scraping
-  Prometheus endpoints and sending over OTLP.
+  Prometheus endpoints, the metrics of ferrometer itself and sending over
+  OTLP.
 - [Logs](logs.md): the journal, labels and structured metadata, Loki,
   batches and the cursor.
 - [Running in production](production.md): authentication, TLS, secrets,

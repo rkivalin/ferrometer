@@ -10,6 +10,7 @@ mod config;
 mod error;
 mod forwarder;
 mod journal_log;
+mod lag;
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
 mod log;
 mod pipeline;
@@ -45,6 +46,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use cli::{Cli, Command};
+use lag::{Lag, ShipperLags};
 use shutdown::Shutdown;
 
 /// The version of this build: the release version, such as `1.240`, that the
@@ -154,6 +156,7 @@ async fn run(cli: Cli, journal: bool) -> anyhow::Result<()> {
             let config = config::Config::load(&cli.config)?;
             let logs_config = config.logs.clone();
             let instance_name = config.instance.name.clone();
+            let lags = shipper_lags(&logs_config);
             let shutdown = Shutdown::on_signals()?;
 
             // LocalSet hosts !Send tasks (e.g. the log shipper with the
@@ -164,14 +167,15 @@ async fn run(cli: Cli, journal: bool) -> anyhow::Result<()> {
                 .run_until(async move {
                     let mut tasks = tokio::task::JoinSet::new();
                     let pipeline_shutdown = shutdown.clone();
+                    let pipeline_lags = lags.clone();
                     tasks.spawn(async move {
                         (
                             "metrics pipeline".to_string(),
-                            pipeline::run(config, pipeline_shutdown).await,
+                            pipeline::run(config, pipeline_lags, pipeline_shutdown).await,
                         )
                     });
 
-                    spawn_logs(&mut tasks, logs_config, instance_name, &shutdown).await?;
+                    spawn_logs(&mut tasks, logs_config, instance_name, &lags, &shutdown).await?;
 
                     wait_for_tasks(tasks, shutdown, SHUTDOWN_GRACE).await
                 })
@@ -237,11 +241,23 @@ async fn wait_for_tasks(
     }
 }
 
+/// A lag for each log shipper that `spawn_logs` runs, which is none in a
+/// build without the log features.
+fn shipper_lags(logs_config: &config::LogsConfig) -> ShipperLags {
+    let runs = cfg!(all(
+        feature = "log-source-journald-systemd",
+        feature = "log-sink-loki"
+    ));
+    let names = logs_config.shippers.keys().filter(|_| runs);
+    names.map(|name| (name.clone(), Lag::default())).collect()
+}
+
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
 async fn spawn_logs(
     tasks: &mut tokio::task::JoinSet<TaskResult>,
     logs_config: config::LogsConfig,
     instance_name: String,
+    lags: &ShipperLags,
     shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
     use std::collections::BTreeMap;
@@ -270,6 +286,7 @@ async fn spawn_logs(
             sink,
             *shipper_config.backoff_initial,
             *shipper_config.backoff_max,
+            lags[&name].clone(),
         );
         let shutdown = shutdown.clone();
         tasks.spawn_local(
@@ -284,6 +301,7 @@ async fn spawn_logs(
     _tasks: &mut tokio::task::JoinSet<TaskResult>,
     logs_config: config::LogsConfig,
     _instance_name: String,
+    _lags: &ShipperLags,
     _shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
     if !logs_config.shippers.is_empty() {

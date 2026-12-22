@@ -3,6 +3,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::error::{Error, Result};
+use crate::lag::Lag;
 use crate::log::sink::Sink;
 use crate::log::source::{Batch, LogEntry, Source};
 use crate::shutdown::Shutdown;
@@ -55,14 +56,18 @@ pub struct Shipper {
     sink: Box<dyn Sink>,
     backoff: Backoff,
     failures: Failures,
+    lag: Lag,
 }
 
 impl Shipper {
+    /// `lag` gets the time of the oldest entry of the batch in hand that
+    /// the sink hasn't taken.
     pub fn new(
         source: Box<dyn Source>,
         sink: Box<dyn Sink>,
         backoff_initial: Duration,
         backoff_max: Duration,
+        lag: Lag,
     ) -> Self {
         Self {
             source,
@@ -74,6 +79,7 @@ impl Shipper {
                 until: None,
             },
             failures: Failures::default(),
+            lag,
         }
     }
 
@@ -131,6 +137,7 @@ impl Shipper {
                 self.finish_batch(&batch, &mut progress).await;
                 continue;
             }
+            self.lag.set_oldest(pending[0].timestamp);
             let n = pending.len().min(progress.chunk);
             let slice = &pending[..n];
 
@@ -275,6 +282,7 @@ impl Shipper {
     /// batch comes back from `peek_batch` with nothing left to send (unless
     /// it was topped up), and only the ack is retried.
     async fn finish_batch(&mut self, batch: &Batch, progress: &mut Progress) {
+        self.lag.clear();
         if let Err(e) = self.source.ack(&batch.end_cursor).await {
             let backoff = self.backoff.fail();
             tracing::warn!(
@@ -553,6 +561,7 @@ mod tests {
             Box::new(AnsweringSink(Mutex::new(answers.into_iter().collect()))),
             Duration::from_millis(1),
             Duration::from_millis(1),
+            Lag::default(),
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -656,6 +665,7 @@ mod tests {
             Box::new(sink),
             Duration::from_millis(1),
             Duration::from_millis(1),
+            Lag::default(),
         )
     }
 
@@ -848,9 +858,108 @@ mod tests {
                 Box::new(sink),
                 Duration::ZERO,
                 Duration::ZERO,
+                Lag::default(),
             );
             shipper.run(shutdown)
         });
+    }
+
+    /// Notes the lag of its shipper, in seconds, at each request, and
+    /// answers as `sink` does.
+    struct LagSink {
+        sink: AnsweringSink,
+        lag: Lag,
+        seen: Arc<Mutex<Vec<f64>>>,
+    }
+
+    #[async_trait]
+    impl Sink for LagSink {
+        async fn send(&self, entries: &[LogEntry]) -> Result<()> {
+            self.seen.lock().unwrap().push(self.lag.age().as_secs_f64());
+            self.sink.send(entries).await
+        }
+        fn name(&self) -> &str {
+            "mock-sink"
+        }
+    }
+
+    /// The lag that a sink which gives `answers` sees at each request, for a
+    /// batch of an entry of 300 seconds ago and one of 100 seconds ago, and
+    /// the lag once the shipper has stopped, after `run_for` at the latest.
+    async fn lags(
+        answers: impl IntoIterator<Item = Result<()>>,
+        faults: SourceFaults,
+        run_for: Duration,
+    ) -> (Vec<f64>, f64) {
+        let mut batch = Batch::default();
+        for seconds in [300, 100] {
+            let timestamp = SystemTime::now() - Duration::from_secs(seconds);
+            batch.push(
+                LogEntry {
+                    timestamp,
+                    ..entry("a")
+                },
+                "c1".to_string(),
+            );
+        }
+        let source = MockSource {
+            batches: vec![Arc::new(batch)],
+            faults,
+            ..Default::default()
+        };
+        let lag = Lag::default();
+        let seen = Arc::default();
+        let sink = LagSink {
+            sink: AnsweringSink(Mutex::new(answers.into_iter().collect())),
+            lag: lag.clone(),
+            seen: Arc::clone(&seen),
+        };
+        let backoff = Duration::from_millis(1);
+        let shipper = Shipper::new(
+            Box::new(source),
+            Box::new(sink),
+            backoff,
+            backoff,
+            lag.clone(),
+        );
+        assert_eq!(lag.age(), Duration::ZERO, "before the first batch");
+        let (_trigger, shutdown) = shutdown::channel();
+        let _ = tokio::time::timeout(run_for, shipper.run(shutdown)).await;
+        let seen = seen.lock().unwrap().clone();
+        (seen, lag.age().as_secs_f64())
+    }
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    #[tokio::test]
+    async fn the_lag_grows_while_a_batch_fails_and_ends_with_its_delivery() {
+        let (seen, after) = lags(failures(3), SourceFaults::default(), LONG).await;
+        assert_eq!(seen.len(), 4);
+        assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?} doesn't grow");
+        assert!(seen.iter().all(|lag| (300.0..400.0).contains(lag)));
+        assert_eq!(after, 0.0);
+    }
+
+    #[tokio::test]
+    async fn the_lag_goes_on_while_the_shipper_waits_to_send_again() {
+        let run_for = Duration::from_millis(50);
+        let (_, waiting) = lags(failures(1_000_000), SourceFaults::default(), run_for).await;
+        assert!((300.0..400.0).contains(&waiting), "{waiting}");
+    }
+
+    #[tokio::test]
+    async fn the_lag_is_that_of_the_entries_that_the_sink_has_not_taken() {
+        // The batch in two requests, and a cursor that can't be acked.
+        let too_large = Err(Error::SinkPayloadTooLarge("HTTP 413".into()));
+        let faults = SourceFaults {
+            peeks: 0,
+            acks: usize::MAX,
+        };
+        let (seen, after) = lags([too_large], faults, Duration::from_millis(50)).await;
+        assert_eq!(seen.len(), 3);
+        assert!(seen[..2].iter().all(|lag| (300.0..400.0).contains(lag)));
+        assert!((100.0..200.0).contains(&seen[2]), "{seen:?}");
+        assert_eq!(after, 0.0);
     }
 
     #[tokio::test]

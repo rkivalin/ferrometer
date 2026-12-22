@@ -115,7 +115,7 @@ mod tests {
         assert!(!metrics.is_empty());
         let unix: Vec<&families::Family> = families::groups()
             .into_iter()
-            .filter(|(group, _)| *group != "prometheus")
+            .filter(|(group, _)| crate::config::SUB_COLLECTORS.contains(group))
             .flat_map(|(_, families)| families)
             .collect();
         families::assert_of_families(&metrics, &unix);

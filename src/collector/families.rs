@@ -38,15 +38,16 @@ impl Family {
     }
 }
 
-/// Declares a constant for each family of a group, which a build has with
-/// `$feature`, and, in tests, the group as a list of them in their order.
+/// Declares a constant for each family of a group, which a build has where
+/// `$condition` holds, and, in tests, the group as a list of them in their
+/// order.
 macro_rules! families {
     (
-        $group:ident, $feature:literal,
+        $group:ident, $condition:meta,
         $($id:ident: $kind:ident $name:literal [$($label:literal),*] $help:literal,)*
     ) => {
         $(
-            #[cfg(feature = $feature)]
+            #[cfg($condition)]
             pub const $id: Family = Family {
                 name: $name,
                 kind: MetricType::$kind,
@@ -57,13 +58,13 @@ macro_rules! families {
             };
         )*
 
-        #[cfg(all(test, feature = $feature))]
+        #[cfg(all(test, $condition))]
         const $group: &[&Family] = &[$(&$id),*];
     };
 }
 
 families! {
-    CPU, "collector-unix",
+    CPU, feature = "collector-unix",
     NODE_CPU_SECONDS_TOTAL: Counter "node_cpu_seconds_total" ["cpu", "mode"]
         "Seconds the CPUs spent in each mode.",
     NODE_CPU_SCALING_FREQUENCY_HERTZ: Gauge "node_cpu_scaling_frequency_hertz" ["cpu"]
@@ -85,7 +86,7 @@ families! {
 }
 
 families! {
-    MEMORY, "collector-unix",
+    MEMORY, feature = "collector-unix",
     NODE_MEMORY_MEMTOTAL_BYTES: Gauge "node_memory_MemTotal_bytes" []
         "Memory information field MemTotal_bytes.",
     NODE_MEMORY_MEMFREE_BYTES: Gauge "node_memory_MemFree_bytes" []
@@ -113,7 +114,7 @@ families! {
 }
 
 families! {
-    DISK, "collector-unix",
+    DISK, feature = "collector-unix",
     NODE_DISK_READS_COMPLETED_TOTAL: Counter "node_disk_reads_completed_total" ["device"]
         "The total number of reads completed successfully.",
     NODE_DISK_READ_BYTES_TOTAL: Counter "node_disk_read_bytes_total" ["device"]
@@ -145,7 +146,7 @@ families! {
 }
 
 families! {
-    FILESYSTEM, "collector-unix",
+    FILESYSTEM, feature = "collector-unix",
     NODE_FILESYSTEM_SIZE_BYTES: Gauge "node_filesystem_size_bytes"
         ["device", "fstype", "mountpoint"]
         "Filesystem size in bytes.",
@@ -163,7 +164,7 @@ families! {
 }
 
 families! {
-    MD, "collector-unix",
+    MD, feature = "collector-unix",
     NODE_MD_INFO: Gauge "node_md_info"
         ["consistency_policy", "device", "level", "metadata_version", "uuid"]
         "What the array is, as `1` with the labels that it has.",
@@ -204,7 +205,7 @@ families! {
 }
 
 families! {
-    HWMON, "collector-unix",
+    HWMON, feature = "collector-unix",
     NODE_HWMON_CHIP_NAMES: Gauge "node_hwmon_chip_names" ["chip", "chip_name", "disk"]
         "Annotation metric for human-readable chip names",
     NODE_HWMON_SENSOR_LABEL: Gauge "node_hwmon_sensor_label" ["chip", "disk", "label", "sensor"]
@@ -212,7 +213,7 @@ families! {
 }
 
 families! {
-    NETDEV, "collector-unix",
+    NETDEV, feature = "collector-unix",
     NODE_NETWORK_RECEIVE_BYTES_TOTAL: Counter "node_network_receive_bytes_total" ["device"]
         "Network device statistic receive_bytes.",
     NODE_NETWORK_RECEIVE_PACKETS_TOTAL: Counter "node_network_receive_packets_total" ["device"]
@@ -244,21 +245,21 @@ families! {
 }
 
 families! {
-    LOADAVG, "collector-unix",
+    LOADAVG, feature = "collector-unix",
     NODE_LOAD1: Gauge "node_load1" [] "1m load average.",
     NODE_LOAD5: Gauge "node_load5" [] "5m load average.",
     NODE_LOAD15: Gauge "node_load15" [] "15m load average.",
 }
 
 families! {
-    UNAME, "collector-unix",
+    UNAME, feature = "collector-unix",
     NODE_UNAME_INFO: Gauge "node_uname_info"
         ["machine", "nodename", "release", "sysname", "version"]
         "Labeled system information as provided by the uname system call.",
 }
 
 families! {
-    SCRAPE, "collector-prometheus",
+    SCRAPE, feature = "collector-prometheus",
     UP: Gauge "up" ["scraper"]
         "`1` if the last scrape of the endpoint worked, `0` if it failed.",
     SCRAPE_DURATION_SECONDS: Gauge "scrape_duration_seconds" ["scraper"]
@@ -268,9 +269,16 @@ families! {
          counting as one.",
 }
 
+families! {
+    INTERNAL, all(),
+    FERROMETER_LOG_SHIPPER_LAG_SECONDS: Gauge "ferrometer_log_shipper_lag_seconds" ["shipper"]
+        "The age of the oldest entry that the log shipper has read and its sink hasn't taken, \
+         in seconds, `0` when there is none.",
+}
+
 /// The families of each sub-collector of the system collector, by its name
-/// in `collectors`, then those of the scraper, under `prometheus`, in the
-/// order of the reference.
+/// in `collectors`, then those of the scraper, under `prometheus`, and of
+/// ferrometer itself, under `internal`, in the order of the reference.
 #[cfg(test)]
 pub fn groups() -> Vec<(&'static str, Vec<&'static Family>)> {
     let list = |group: &'static [&'static Family]| group.to_vec();
@@ -302,6 +310,7 @@ pub fn groups() -> Vec<(&'static str, Vec<&'static Family>)> {
         ("uname", list(UNAME)),
         #[cfg(feature = "collector-prometheus")]
         ("prometheus", list(SCRAPE)),
+        ("internal", list(INTERNAL)),
     ]
 }
 

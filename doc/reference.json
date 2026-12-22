@@ -459,6 +459,41 @@
                     "url"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "ferrometer itself.",
+                  "properties": {
+                    "interval": {
+                      "$ref": "#/$defs/duration",
+                      "default": "15s",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
+                    },
+                    "max-runtime": {
+                      "$ref": "#/$defs/duration",
+                      "default": "5s",
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. The collector of ferrometer itself waits for nothing, so the default is always enough. It has to be at least `\"1s\"`.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
+                    },
+                    "static-labels": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "default": {},
+                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
+                      "type": "object"
+                    },
+                    "type": {
+                      "const": "internal",
+                      "description": "What the collector reads. Any other type is refused. A type that the build of ferrometer leaves out passes `ferrometer config-check`, and stops `ferrometer run` at its start.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -1716,6 +1751,14 @@
         "scraper"
       ],
       "name": "scrape_samples_scraped",
+      "type": "gauge"
+    },
+    {
+      "help": "The age of the oldest entry that the log shipper has read and its sink hasn't taken, in seconds, `0` when there is none.",
+      "labels": [
+        "shipper"
+      ],
+      "name": "ferrometer_log_shipper_lag_seconds",
       "type": "gauge"
     }
   ],

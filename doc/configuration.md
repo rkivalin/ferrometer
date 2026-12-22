@@ -130,6 +130,9 @@ Required. What the collector reads:
   ([The system collector](metrics.md#the-system-collector)).
 - `"prometheus"`: an endpoint in the Prometheus text format
   ([Scraping Prometheus endpoints](metrics.md#scraping-prometheus-endpoints)).
+- `"internal"`: ferrometer itself
+  ([ferrometer itself](metrics.md#ferrometer-itself)). It has no settings
+  but those that every collector has.
 
 Any other type is refused. A type that the build of ferrometer leaves out
 passes `ferrometer config-check`, and stops `ferrometer run` at its start
@@ -147,13 +150,15 @@ meanwhile are skipped.
 ### `metrics.collectors.<name>.max-runtime`
 
 How long a collection may take, as a duration. Default: `"5s"` with
-`type = "unix"`, and `"15s"` with `type = "prometheus"`. A collection that
-takes longer is ended and gives no metrics, and ferrometer logs `collector
-exceeded max_runtime, aborted` at `warn`. It has to be at least `"1s"`.
+`type = "unix"` or `"internal"`, and `"15s"` with `type = "prometheus"`. A
+collection that takes longer is ended and gives no metrics, and ferrometer
+logs `collector exceeded max_runtime, aborted` at `warn`. It has to be at
+least `"1s"`.
 
 The system collector reads files that answer at once, but asking for the
-size of a network filesystem whose server doesn't answer can wait. For a
-scraper, it has to be longer than
+size of a network filesystem whose server doesn't answer can wait. The
+collector of ferrometer itself waits for nothing. For a scraper, it has to
+be longer than
 [`scrape-timeout`](#metricscollectorsnamescrape-timeout), as a scrape that
 `max-runtime` ends gives no `up` sample. A configuration where it isn't is
 refused, also where one of the two is the default: a `scrape-timeout` of

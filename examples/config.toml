@@ -96,6 +96,16 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # job = "haproxy"
 
 
+# ferrometer itself. Gives ferrometer_log_shipper_lag_seconds, with
+# shipper="<name>" for each log shipper: the age of the oldest entry that Loki
+# hasn't taken yet, or 0. One that stays high means that logs don't arrive.
+#
+# [metrics.collectors.self]
+# type = "internal"
+# interval = "15s"
+# max-runtime = "5s"
+
+
 # OTLP HTTP forwarder — pushes metrics to any OTLP/HTTP backend
 # (VictoriaMetrics, Grafana Mimir, etc.). "/v1/metrics" is appended to the
 # endpoint automatically if not present.

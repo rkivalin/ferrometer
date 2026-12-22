@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
 use std::collections::HashSet;
 use std::sync::Arc;
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -33,11 +31,9 @@ pub struct Metric {
 /// allocation per unique name amortizes to zero per-metric cost. The
 /// interner is a HashSet<Arc<str>> so lookups by &str work via Arc's
 /// Borrow<str> impl.
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
 static NAME_INTERNER: LazyLock<Mutex<HashSet<Arc<str>>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
 pub fn intern_name(name: &str) -> Arc<str> {
     let mut set = NAME_INTERNER.lock().expect("name interner poisoned");
     if let Some(existing) = set.get(name) {

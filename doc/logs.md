@@ -127,7 +127,9 @@ header but `Authorization`, so a Loki that needs its tenant in
 `X-Scope-OrgID` needs a proxy in front of it that sets the tenant.
 
 A request to Loki has no time limit of its own: a Loki that takes the
-connection and never answers holds the shipper up until it does.
+connection and never answers holds the shipper up until it does. Nothing
+fails then, so nothing is logged, but the shipper's lag grows
+([ferrometer itself](metrics.md#ferrometer-itself)).
 
 ## Batches
 
@@ -181,7 +183,9 @@ loses nothing meanwhile that the journal keeps. That is right for an outage,
 but Loki also answers some requests that it will never take with `500`, and
 then the shipper ships nothing newer until someone looks into it: the
 answer in the line says what Loki has against the batch ([When the receiver
-is down](production.md#logs)).
+is down](production.md#logs)). A collector of `type = "internal"` gives the
+age of the oldest entry that a shipper hasn't delivered as a metric, to
+alert on ([ferrometer itself](metrics.md#ferrometer-itself)).
 
 An answer that ends the row, which is any that takes the batch or refuses it
 as too large or invalid, starts the count again. After ten failures or more,

@@ -13,10 +13,8 @@ pub trait Collector: Send + Sync {
     fn name(&self) -> &str;
 }
 
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
 pub mod families;
-
-#[cfg(any(feature = "collector-unix", feature = "collector-prometheus"))]
+pub mod internal;
 pub mod label_cache;
 
 #[cfg(feature = "collector-unix")]

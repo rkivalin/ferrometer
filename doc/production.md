@@ -240,6 +240,11 @@ shipper:
 journalctl -u ferrometer -p err --grep 'log ship keeps failing'
 ```
 
+A collector of `type = "internal"` gives a metric to alert on,
+`ferrometer_log_shipper_lag_seconds`, which grows for each shipper as long
+as Loki doesn't take its batch
+([ferrometer itself](metrics.md#ferrometer-itself)).
+
 ## Stopping and restarting
 
 On `SIGTERM`, which `systemctl stop` and `systemctl restart`, an upgrade of
@@ -336,8 +341,10 @@ the unit, a drop-in sets it:
 Environment=RUST_LOG=ferrometer=debug
 ```
 
-ferrometer has no metrics of its own. What goes wrong shows in its log, and
-in the receiver as series that stop. The lines to watch:
+What goes wrong shows in the log, and in the receiver as series that stop.
+A log shipper that falls behind shows in a metric too, with a collector of
+`type = "internal"` ([ferrometer itself](metrics.md#ferrometer-itself)). The
+lines to watch:
 
 | The log says | Level | What happened |
 | ------------ | ----- | ------------- |

@@ -135,6 +135,9 @@ A build has five features, all of them by default:
 | `log-source-journald-systemd` | the `journald` source of log shippers. It links ferrometer to libsystemd, which the host then needs, and its build needs the headers of libsystemd and `pkg-config`. |
 | `log-sink-loki` | the `loki` sink of log shippers |
 
+Collectors of `type = "internal"`, which report ferrometer itself, are in
+every build.
+
 The two log features work only together. A build with one of them and not
 the other ships no logs: with shippers in the configuration, it logs `log
 shippers configured but log-source-journald-systemd + log-sink-loki features

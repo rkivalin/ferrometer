@@ -1,9 +1,10 @@
 # Metrics
 
 Collectors gather metrics, and forwarders send them to a receiver over
-OTLP. The system collector reads the host from `/proc` and `/sys`, and a
-scraper reads an endpoint in the Prometheus text format. Every forwarder
-gets the metrics of every collector.
+OTLP. The system collector reads the host from `/proc` and `/sys`, a
+scraper reads an endpoint in the Prometheus text format, and a third kind of
+collector reports ferrometer itself. Every forwarder gets the metrics of
+every collector.
 
 ## How collection works
 
@@ -335,6 +336,47 @@ at `warn`, and when it comes back, `scrape target recovered` at `info` with
 the number of scrapes that failed in between. The failures in between are
 logged at `debug`.
 
+## ferrometer itself
+
+A collector of `type = "internal"` reports how ferrometer itself does. There
+is none unless the configuration has one:
+
+```toml
+[metrics.collectors.self]
+type = "internal"
+```
+
+It takes `interval`, `max-runtime` and `static-labels`, as every collector
+does, and gives one metric:
+
+| Metric | Type | Labels | What |
+| ------ | ---- | ------ | ---- |
+| `ferrometer_log_shipper_lag_seconds` | gauge | `shipper` | the age of the oldest entry that the log shipper has read and Loki hasn't taken, `0` when there is none |
+
+There is a series for each [log shipper](logs.md) from the start on, with
+the name of its table in `shipper`, and none without log shippers, also
+where the build leaves their features out ([Features](install.md#features)).
+
+The age counts from the time that the journal recorded the entry at. It is
+`0` while a shipper waits for entries or collects a batch, and a few seconds
+while it sends one, as the first entry of the batch has waited up to
+[`batch-wait`](configuration.md#logsshippersnamesourcebatch-wait) for the
+others. After a stop or an outage it starts as high as the shipper is
+behind, and falls as the shipper catches up. While Loki is down, never
+answers, or keeps refusing the same batch, it grows by a second each second.
+So alert on a lag that stays high for some minutes. In PromQL, this finds a
+shipper that has been more than ten minutes behind for five minutes, which
+is a quarter of an hour after it got stuck:
+
+```promql
+min_over_time(ferrometer_log_shipper_lag_seconds[5m]) > 600
+```
+
+[When Loki refuses a batch](logs.md#when-loki-refuses-a-batch) says what to
+look for then. The lag doesn't show a journal that can't be read, from which
+the shipper gets no entries: that is `log source read failed` in
+[ferrometer's own log](production.md#ferrometers-own-log).
+
 ## Sending over OTLP
 
 A forwarder of `type = "otlphttp"` sends the metrics as OTLP over HTTP, in
@@ -368,7 +410,7 @@ outage.
 | What | Setting | Default |
 | ---- | ------- | ------- |
 | how often a collector collects | [`interval`](configuration.md#metricscollectorsnameinterval) | 15 s |
-| how long a collection may take | [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) | 5 s for `unix`, 15 s for `prometheus` |
+| how long a collection may take | [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) | 5 s for `unix` and `internal`, 15 s for `prometheus` |
 | how long a scrape may take | [`scrape-timeout`](configuration.md#metricscollectorsnamescrape-timeout) | 10 s |
 | how long a request to the receiver may take | [`timeout`](configuration.md#metricsforwardersnametimeout) | 30 s |
 | the first and the longest wait after a failed request | [`backoff-initial`](configuration.md#metricsforwardersnamebackoff-initial), [`backoff-max`](configuration.md#metricsforwardersnamebackoff-max) | 1 s, 5 min |

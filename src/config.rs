@@ -518,6 +518,8 @@ pub enum CollectorConfig {
     Unix(UnixCollectorConfig),
     /// An endpoint in the Prometheus text format.
     Prometheus(PrometheusCollectorConfig),
+    /// ferrometer itself.
+    Internal(InternalCollectorConfig),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -668,6 +670,44 @@ pub struct UnixCollectorConfig {
 }
 
 fn default_unix_max_runtime() -> DurationSetting {
+    DurationSetting::from_secs(5)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(inline)]
+pub struct InternalCollectorConfig {
+    /// How often the collector collects. It has to be at least `"1s"`.
+    /// A collection that is still running when the next one is due delays it,
+    /// so the collections of one collector never overlap, and the ones that
+    /// were due meanwhile are skipped.
+    #[serde(
+        deserialize_with = "deserialize_duration",
+        default = "default_interval"
+    )]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
+    pub interval: DurationSetting,
+    /// How long a collection may take. A collection that takes longer is
+    /// ended and gives no metrics, and ferrometer logs `collector exceeded
+    /// max_runtime, aborted` at `warn`. The collector of ferrometer itself
+    /// waits for nothing, so the default is always enough. It has to be at
+    /// least `"1s"`.
+    #[serde(
+        deserialize_with = "deserialize_duration",
+        default = "default_internal_max_runtime"
+    )]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
+    pub max_runtime: DurationSetting,
+    /// Labels that every metric of the collector gets, as a table of names
+    /// and values, such as `{ job = "haproxy", role = "edge" }`. A static
+    /// label takes the place of a label of the same name that a metric has,
+    /// whether ferrometer made it or scraped it. ferrometer adds no label of
+    /// its own, such as the name of the host.
+    #[serde(default)]
+    pub static_labels: std::collections::BTreeMap<String, String>,
+}
+
+fn default_internal_max_runtime() -> DurationSetting {
     DurationSetting::from_secs(5)
 }
 
@@ -1160,7 +1200,7 @@ impl Config {
         for (name, collector) in &mut self.metrics.collectors {
             let ctx = format!("collector {name}");
             match collector {
-                CollectorConfig::Unix(_) => {}
+                CollectorConfig::Unix(_) | CollectorConfig::Internal(_) => {}
                 CollectorConfig::Prometheus(c) => {
                     c.auth.replace_placeholders(&ctx, replace)?;
                     c.tls.replace_placeholders(&ctx, replace)?;
@@ -1223,6 +1263,11 @@ impl Config {
                 }
                 CollectorConfig::Prometheus(prom) => {
                     self.validate_prometheus_collector(name, prom)?;
+                }
+                CollectorConfig::Internal(internal) => {
+                    let ctx = format!("collector {name}");
+                    validate_duration(&ctx, "interval", &internal.interval)?;
+                    validate_duration(&ctx, "max-runtime", &internal.max_runtime)?;
                 }
             }
         }
@@ -1503,6 +1548,12 @@ ca-cert-file = "/etc/ferrometer/ca.pem"
 [metrics.collectors.haproxy.static-labels]
 job = "haproxy"
 
+[metrics.collectors.self]
+type = "internal"
+interval = "15s"
+max-runtime = "5s"
+static-labels = { role = "edge" }
+
 [metrics.forwarders.victoriametrics]
 type = "otlphttp"
 endpoint = "http://metrics.example.com:8428/opentelemetry"
@@ -1551,6 +1602,7 @@ client-key-file = "/etc/ferrometer/client.key"
             ("[instance]", "nmae"),
             ("[metrics.collectors.system]", "intervall"),
             ("[metrics.collectors.haproxy]", "usrname"),
+            ("[metrics.collectors.self]", "url"),
             ("[metrics.forwarders.victoriametrics]", "time-out"),
             // The misplacement that went unnoticed: a source key one table up.
             ("[logs.shippers.journal]", "batch-max-bytes"),
@@ -1615,6 +1667,9 @@ type = "unix"
 type = "prometheus"
 url = "http://127.0.0.1:8405/metrics"
 
+[metrics.collectors.self]
+type = "internal"
+
 [metrics.forwarders.local]
 type = "otlphttp"
 endpoint = "http://127.0.0.1:4318"
@@ -1670,6 +1725,11 @@ endpoint = "http://127.0.0.1:3100"
                 &["interval", "scrape-timeout"],
             ),
             (
+                "metrics.collectors.self",
+                "collector self",
+                &["interval", "max-runtime"],
+            ),
+            (
                 "metrics.forwarders.local",
                 "forwarder local",
                 &["timeout", "backoff-initial", "backoff-max"],
@@ -1716,6 +1776,11 @@ endpoint = "http://127.0.0.1:3100"
                 "metrics.collectors.haproxy",
                 "collector haproxy",
                 &["interval", "scrape-timeout", "max-runtime"],
+            ),
+            (
+                "metrics.collectors.self",
+                "collector self",
+                &["interval", "max-runtime"],
             ),
             (
                 "metrics.forwarders.local",

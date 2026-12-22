@@ -9,6 +9,7 @@ use crate::collector::Collector;
 use crate::config::{CollectorConfig, Config, ForwarderConfig};
 use crate::error::Result;
 use crate::forwarder::Forwarder;
+use crate::lag::ShipperLags;
 use crate::shutdown::Shutdown;
 use crate::signal::Metric;
 
@@ -43,12 +44,14 @@ struct Finished {
     soft_deadline_at: Instant,
 }
 
-pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
+/// Collects and forwards the metrics until `shutdown` is requested. `lags`
+/// are what a collector of ferrometer itself reports of the log shippers.
+pub async fn run(config: Config, lags: ShipperLags, shutdown: Shutdown) -> Result<()> {
     // Build collectors into Scheduled entries.
     let now = Instant::now();
     let mut scheduleds: Vec<Scheduled> = Vec::new();
     for (name, cc) in &config.metrics.collectors {
-        let collector = build_collector(name, cc).await?;
+        let collector = build_collector(name, cc, &lags).await?;
         let (interval, max_runtime) = collector_schedule_params(cc);
         scheduleds.push(Scheduled {
             name: name.clone(),
@@ -244,10 +247,15 @@ fn collector_schedule_params(cc: &CollectorConfig) -> (Duration, Duration) {
     match cc {
         CollectorConfig::Unix(c) => (*c.interval, *c.max_runtime),
         CollectorConfig::Prometheus(c) => (*c.interval, *c.max_runtime),
+        CollectorConfig::Internal(c) => (*c.interval, *c.max_runtime),
     }
 }
 
-async fn build_collector(name: &str, config: &CollectorConfig) -> Result<Box<dyn Collector>> {
+async fn build_collector(
+    name: &str,
+    config: &CollectorConfig,
+    lags: &ShipperLags,
+) -> Result<Box<dyn Collector>> {
     match config {
         #[cfg(feature = "collector-unix")]
         CollectorConfig::Unix(c) => Ok(Box::new(crate::collector::unix::UnixCollector::new(
@@ -265,6 +273,9 @@ async fn build_collector(name: &str, config: &CollectorConfig) -> Result<Box<dyn
         CollectorConfig::Prometheus(_) => Err(crate::error::Error::Config(format!(
             "collector {name}: prometheus scraper not compiled (enable feature 'collector-prometheus')"
         ))),
+        CollectorConfig::Internal(c) => Ok(Box::new(
+            crate::collector::internal::InternalCollector::new(name, c, lags),
+        )),
     }
 }
 

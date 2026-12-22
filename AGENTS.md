@@ -59,7 +59,9 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   collector, with a file for each sub-collector that its `collectors`
   setting can name, and `collector/prometheus.rs` is the scraper, which
   adds the series `up`, `scrape_duration_seconds` and
-  `scrape_samples_scraped` of its target. `collector/families.rs` is the
+  `scrape_samples_scraped` of its target. `collector/internal.rs` reports
+  ferrometer itself, in every build: the lag of each log shipper, which the
+  shipper publishes in a `Lag` of `lag.rs`. `collector/families.rs` is the
   table of the metrics that the collectors make, each with its name, type,
   labels and help: a collector makes a metric only from a row of it, with
   `Family::sample`. `collector/label_cache.rs` lets
@@ -333,7 +335,8 @@ These places make it:
   it.
 - `names_each_metric_in_the_section_of_its_collector`: `doc/metrics.md`
   names each family in code under the heading of its sub-collector, such
-  as `### cpu`, and those of the scraper under `### Scrape health`.
+  as `### cpu`, those of the scraper under `### Scrape health`, and those
+  of the collector of ferrometer itself under `## ferrometer itself`.
 - `names_each_label_and_metadata_of_a_log_entry_with_its_field`:
   `doc/logs.md` names each default label and name of metadata beside its
   journal field, in one paragraph, item or row of a table, and names the
@@ -352,9 +355,11 @@ These places make it:
   `reports_only_the_families_of_the_sub_collectors` collects on the host,
   `reports_each_family_of_md_with_its_labels` and
   `reports_each_family_of_hwmon_with_its_labels` on files that the tests
-  make, and `reports_the_families_of_a_scrape` from a scrape that fails:
-  no metric has a label that its family lacks, and md, hwmon and the
-  scraper make each of their families with each of its labels.
+  make, `reports_the_families_of_a_scrape` from a scrape that fails, and
+  `reports_the_families_of_ferrometer_itself` from a shipper made up in the
+  test: no metric has a label that its family lacks, and md, hwmon, the
+  scraper and the collector of ferrometer itself make each of their families
+  with each of its labels.
 - `spells_a_default_as_the_file_does`, in `config.rs`: a duration or a
   size as the schema spells its default reads back as the same value.
 

@@ -162,8 +162,8 @@ fn environment() -> Vec<Variable> {
     ]
 }
 
-/// The families of metrics that the collectors report, by sub-collector
-/// and then the scraper.
+/// The families of metrics that the collectors report, by sub-collector,
+/// then those of the scraper and of ferrometer itself.
 fn metrics() -> Vec<Metric> {
     let families = families::groups().into_iter().flat_map(|(_, each)| each);
     families.map(metric).collect()
@@ -292,6 +292,7 @@ mod tests {
         for (group, families) in families::groups() {
             let heading = match group {
                 "prometheus" => "### Scrape health".to_owned(),
+                "internal" => "## ferrometer itself".to_owned(),
                 sub_collector => format!("### {sub_collector}"),
             };
             let text = section(&page, &heading);
@@ -581,6 +582,7 @@ mod tests {
         for path in [
             "/metrics/collectors/system/static-labels/role",
             "/metrics/collectors/haproxy/scrape-timeout",
+            "/metrics/collectors/self/max-runtime",
             "/metrics/forwarders/victoriametrics/compression",
             "/metrics/forwarders/victoriametrics/resource-attributes/service.name",
             "/logs/shippers/journal/backoff-max",
