@@ -55,6 +55,37 @@ impl Shutdown {
     }
 }
 
+/// Asserts that what `run` makes ends on a request to stop that another task
+/// of the same thread makes. It runs on a thread of its own, so that one that
+/// never gives way to the other tasks fails the test rather than hanging it.
+#[cfg(test)]
+pub fn assert_leaves_room_to_stop<F>(run: impl FnOnce(Shutdown) -> F + Send + 'static)
+where
+    F: Future<Output = crate::error::Result<()>>,
+{
+    use std::time::Duration;
+
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let (trigger, shutdown) = channel();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                trigger.trigger();
+            });
+            run(shutdown).await.unwrap();
+        });
+        done.send(()).unwrap();
+    });
+    ended
+        .recv_timeout(Duration::from_secs(10))
+        .expect("it doesn't stop: it starves the task that asks it to");
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

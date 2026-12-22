@@ -77,12 +77,15 @@ impl Shipper {
 
         loop {
             if let Some(deadline) = self.backoff.until {
-                let now = Instant::now();
-                if let Some(wait) = deadline.checked_duration_since(now) {
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = &mut shutdown => break,
-                    }
+                // A read that fails at once and a wait that is over already
+                // would never let the task that takes the signals run.
+                let wait = async {
+                    tokio::task::yield_now().await;
+                    tokio::time::sleep_until(deadline).await;
+                };
+                tokio::select! {
+                    _ = wait => {}
+                    _ = &mut shutdown => break,
                 }
             }
 
@@ -662,6 +665,32 @@ mod tests {
         assert!(sends.is_empty());
         assert!(acks.is_empty());
         assert_eq!(closes, 1);
+    }
+
+    #[test]
+    fn a_failing_source_without_a_backoff_leaves_room_for_the_request_to_stop() {
+        shutdown::assert_leaves_room_to_stop(|shutdown| {
+            let source = MockSource {
+                faults: SourceFaults {
+                    peeks: usize::MAX,
+                    acks: 0,
+                },
+                ..Default::default()
+            };
+            let sink = MockSink {
+                max_entries: 100,
+                max_line: 100,
+                sends: Arc::default(),
+                attempts: Arc::default(),
+            };
+            let shipper = Shipper::new(
+                Box::new(source),
+                Box::new(sink),
+                Duration::ZERO,
+                Duration::ZERO,
+            );
+            shipper.run(shutdown)
+        });
     }
 
     #[tokio::test]

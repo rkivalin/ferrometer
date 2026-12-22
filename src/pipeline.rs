@@ -107,9 +107,7 @@ async fn scheduler_loop(
         // 1. Start any due, idle collectors.
         for s in &mut scheduleds {
             if s.active.is_none() && s.next_run <= now {
-                while s.next_run <= now {
-                    s.next_run += s.interval;
-                }
+                s.next_run = next_run(s.next_run, s.interval, now);
                 let name = s.name.clone();
                 let collector = s.collector.clone();
                 let max_runtime = s.max_runtime;
@@ -203,6 +201,16 @@ async fn scheduler_loop(
     }
 }
 
+/// The first of the times that follow `due` in steps of `interval` that is
+/// after `now`, or `now` itself if `interval` is zero.
+fn next_run(due: Instant, interval: Duration, now: Instant) -> Instant {
+    let late = now.saturating_duration_since(due).as_nanos();
+    let Some(into_interval) = late.checked_rem(interval.as_nanos()) else {
+        return now;
+    };
+    now + (interval - Duration::from_nanos(into_interval as u64))
+}
+
 fn handle_result(
     res: CollectionResult,
     scheduleds: &mut [Scheduled],
@@ -270,5 +278,64 @@ async fn build_forwarder(name: &str, config: &ForwarderConfig) -> Result<Arc<dyn
         ForwarderConfig::Otlphttp(_) => Err(crate::error::Error::Config(format!(
             "forwarder {name}: otlphttp forwarder not compiled (enable feature 'forwarder-otlphttp')"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+
+    use super::*;
+    use crate::shutdown;
+
+    struct Idle;
+
+    #[async_trait]
+    impl Collector for Idle {
+        async fn collect(&mut self) -> Result<Vec<Metric>> {
+            Ok(Vec::new())
+        }
+
+        fn name(&self) -> &str {
+            "idle"
+        }
+    }
+
+    #[test]
+    fn next_run_keeps_to_the_steps_of_the_interval_and_skips_those_missed() {
+        let due = Instant::now();
+        let after = |seconds: f64| due + Duration::from_secs_f64(seconds);
+        let interval = Duration::from_secs(15);
+        for (now, next) in [
+            (0.0, 15.0),
+            (0.5, 15.0),
+            (14.5, 15.0),
+            (15.0, 30.0),
+            (50.0, 60.0),
+        ] {
+            assert_eq!(
+                next_run(due, interval, after(now)),
+                after(next),
+                "{now}s late"
+            );
+        }
+        assert_eq!(next_run(due, Duration::ZERO, after(1.0)), after(1.0));
+    }
+
+    /// The runtime has one thread, so a scheduler that never waits keeps
+    /// the request to stop from being made at all.
+    #[test]
+    fn a_collector_without_an_interval_leaves_room_for_the_request_to_stop() {
+        shutdown::assert_leaves_room_to_stop(|shutdown| async move {
+            let idle = Scheduled {
+                name: "idle".into(),
+                collector: Arc::new(Mutex::new(Box::new(Idle))),
+                interval: Duration::ZERO,
+                max_runtime: Duration::from_secs(1),
+                next_run: Instant::now(),
+                active: None,
+            };
+            scheduler_loop(vec![idle], &[], shutdown).await
+        });
     }
 }

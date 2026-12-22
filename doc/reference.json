@@ -331,7 +331,7 @@
                     "interval": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then collects without a pause. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "max-runtime": {
@@ -405,7 +405,7 @@
                     "interval": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then hangs at its start and doesn't stop on a signal. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then collects without a pause. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "max-runtime": {

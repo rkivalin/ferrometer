@@ -525,10 +525,9 @@ pub struct PrometheusCollectorConfig {
     pub url: String,
     /// How often the collector collects. It has to be at least `"1s"`:
     /// `"0s"` passes `ferrometer config-check`, but `ferrometer run` then
-    /// hangs at its start and doesn't stop on a signal. A collection that is
-    /// still running when the next one is due delays it, so the collections
-    /// of one collector never overlap, and the ones that were due meanwhile
-    /// are skipped.
+    /// collects without a pause. A collection that is still running when the
+    /// next one is due delays it, so the collections of one collector never
+    /// overlap, and the ones that were due meanwhile are skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
@@ -585,10 +584,9 @@ fn default_prometheus_max_runtime() -> Duration {
 pub struct UnixCollectorConfig {
     /// How often the collector collects. It has to be at least `"1s"`:
     /// `"0s"` passes `ferrometer config-check`, but `ferrometer run` then
-    /// hangs at its start and doesn't stop on a signal. A collection that is
-    /// still running when the next one is due delays it, so the collections
-    /// of one collector never overlap, and the ones that were due meanwhile
-    /// are skipped.
+    /// collects without a pause. A collection that is still running when the
+    /// next one is due delays it, so the collections of one collector never
+    /// overlap, and the ones that were due meanwhile are skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"

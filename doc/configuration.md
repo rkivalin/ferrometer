@@ -135,7 +135,7 @@ passes `ferrometer config-check`, and stops `ferrometer run` at its start
 
 How often the collector collects, as a duration. Default: `"15s"`. It has
 to be at least `"1s"`: `"0s"` passes `ferrometer config-check`, but
-`ferrometer run` then hangs at its start and doesn't stop on a signal.
+`ferrometer run` then collects without a pause.
 
 A collection that is still running when the next one is due delays it, so
 the collections of one collector never overlap, and the ones that were due
