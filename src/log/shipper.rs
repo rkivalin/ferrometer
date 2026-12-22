@@ -7,6 +7,10 @@ use crate::log::sink::Sink;
 use crate::log::source::{Batch, LogEntry, Source};
 use crate::shutdown::Shutdown;
 
+/// The failure in a row from which on a failed send is logged as an error
+/// rather than a warning.
+const FAILURES_UNTIL_ERROR: u64 = 10;
+
 /// Drives one Source → Sink pair. The source internally decides when a
 /// batch is "ready" (size limit reached or debounce window elapsed since
 /// first entry) and blocks peek_batch until then. On successful delivery
@@ -27,6 +31,12 @@ use crate::shutdown::Shutdown;
 /// valid entries and dropped the rest — so the shipper logs it at error
 /// level with the sink's message and treats the request as delivered.
 ///
+/// Any other failure of a send is treated as an outage of the sink, and the
+/// batch is sent until the sink takes it. A sink can also answer that way to
+/// a batch that it will never take, so from `FAILURES_UNTIL_ERROR` failures
+/// in a row on they are logged at error level, and a line at info level says
+/// when they are over.
+///
 /// Source errors are treated as transient: a failed read or ack is logged
 /// and retried after the same backoff. The shipper never gives up on its
 /// own, since one that has returned ships nothing until the process
@@ -44,6 +54,7 @@ pub struct Shipper {
     source: Box<dyn Source>,
     sink: Box<dyn Sink>,
     backoff: Backoff,
+    failures: Failures,
 }
 
 impl Shipper {
@@ -62,6 +73,7 @@ impl Shipper {
                 current: Duration::ZERO,
                 until: None,
             },
+            failures: Failures::default(),
         }
     }
 
@@ -127,6 +139,12 @@ impl Shipper {
                 _ = &mut shutdown => break,
             };
             progress.requests += 1;
+            if matches!(
+                send_result,
+                Ok(()) | Err(Error::SinkPayloadTooLarge(_) | Error::SinkRejected(_))
+            ) {
+                self.end_failures();
+            }
 
             match send_result {
                 Ok(()) => {
@@ -195,15 +213,30 @@ impl Shipper {
                 }
                 Err(e) => {
                     let backoff = self.backoff.fail();
-                    tracing::warn!(
-                        source = self.source.name(),
-                        sink = self.sink.name(),
-                        error = %e,
-                        entries = n,
-                        approx_bytes = approx_size(slice),
-                        backoff_ms = backoff.as_millis() as u64,
-                        "log ship failed"
-                    );
+                    let failing_for = self.failures.add();
+                    if self.failures.count < FAILURES_UNTIL_ERROR {
+                        tracing::warn!(
+                            source = self.source.name(),
+                            sink = self.sink.name(),
+                            error = %e,
+                            entries = n,
+                            approx_bytes = approx_size(slice),
+                            backoff_ms = backoff.as_millis() as u64,
+                            "log ship failed"
+                        );
+                    } else {
+                        tracing::error!(
+                            source = self.source.name(),
+                            sink = self.sink.name(),
+                            error = %e,
+                            entries = n,
+                            approx_bytes = approx_size(slice),
+                            backoff_ms = backoff.as_millis() as u64,
+                            failures = self.failures.count,
+                            failing_secs = failing_for.as_secs(),
+                            "log ship keeps failing"
+                        );
+                    }
                 }
             }
         }
@@ -215,6 +248,23 @@ impl Shipper {
             "log shipper stopped"
         );
         Ok(())
+    }
+
+    /// End the row of failed sends, if there is one, and say so if it was
+    /// long enough to be logged as errors.
+    fn end_failures(&mut self) {
+        let failures = std::mem::take(&mut self.failures);
+        if let Some(since) = failures.since
+            && failures.count >= FAILURES_UNTIL_ERROR
+        {
+            tracing::info!(
+                source = self.source.name(),
+                sink = self.sink.name(),
+                failures = failures.count,
+                failing_secs = since.elapsed().as_secs(),
+                "log shipper recovered"
+            );
+        }
     }
 
     /// Ack the in-flight batch and reset split progress. If delivery was
@@ -281,6 +331,23 @@ impl Backoff {
     }
 }
 
+/// The sends that have failed in a row, without those that the sink refused
+/// for what they hold.
+#[derive(Default)]
+struct Failures {
+    count: u64,
+    /// When the first of them failed.
+    since: Option<Instant>,
+}
+
+impl Failures {
+    /// Record a failure and return how long ago the first of the row was.
+    fn add(&mut self) -> Duration {
+        self.count += 1;
+        self.since.get_or_insert_with(Instant::now).elapsed()
+    }
+}
+
 /// Delivery progress of the in-flight batch, for the split/drop paths.
 /// `sent` entries from the front have been delivered (or deliberately
 /// dropped) but not yet acked — ack is per batch, by end cursor — and
@@ -329,7 +396,7 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
     use std::time::SystemTime;
@@ -337,6 +404,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
+    use crate::journal_log;
     use crate::shutdown;
 
     fn entry(msg: &str) -> LogEntry {
@@ -446,6 +514,98 @@ mod tests {
         }
         fn name(&self) -> &str {
             "mock-sink"
+        }
+    }
+
+    /// Gives each request the next of its answers, and takes every request
+    /// once it has none left.
+    struct AnsweringSink(Mutex<VecDeque<Result<()>>>);
+
+    #[async_trait]
+    impl Sink for AnsweringSink {
+        async fn send(&self, _: &[LogEntry]) -> Result<()> {
+            self.0.lock().unwrap().pop_front().unwrap_or(Ok(()))
+        }
+        fn name(&self) -> &str {
+            "mock-sink"
+        }
+    }
+
+    fn failures(count: usize) -> impl Iterator<Item = Result<()>> {
+        (0..count).map(|_| Err(Error::Sink("HTTP 500: no".into())))
+    }
+
+    /// The priority and the message of each line that a shipper logs about
+    /// failed sends and their end, for `batches` batches of two entries and a
+    /// sink that gives `answers`, and all that it logs.
+    fn lines_about_failures(
+        batches: usize,
+        answers: impl IntoIterator<Item = Result<()>>,
+    ) -> (Vec<&'static str>, String) {
+        let source = MockSource {
+            batches: (0..batches)
+                .map(|_| Arc::new(batch(&["a", "b"], "c")))
+                .collect(),
+            ..Default::default()
+        };
+        let shipper = Shipper::new(
+            Box::new(source),
+            Box::new(AnsweringSink(Mutex::new(answers.into_iter().collect()))),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let log = journal_log::logged(|| {
+            let (_trigger, shutdown) = shutdown::channel();
+            runtime.block_on(shipper.run(shutdown)).unwrap();
+        });
+        let known = [WARNING, ERROR, RECOVERED];
+        let lines = log
+            .lines()
+            .filter_map(|line| known.into_iter().find(|known| line.starts_with(known)))
+            .collect();
+        (lines, log)
+    }
+
+    const WARNING: &str = "<4>ferrometer::log::shipper: log ship failed ";
+    const ERROR: &str = "<3>ferrometer::log::shipper: log ship keeps failing ";
+    const RECOVERED: &str = "<6>ferrometer::log::shipper: log shipper recovered ";
+
+    #[test]
+    fn logs_the_tenth_failure_in_a_row_as_an_error_and_the_end_of_the_row_once() {
+        let (lines, log) = lines_about_failures(3, failures(11));
+        let expected = [&[WARNING; 9][..], &[ERROR; 2], &[RECOVERED]].concat();
+        assert_eq!(lines, expected, "{log}");
+        for line in [
+            "<4>ferrometer::log::shipper: log ship failed source=\"mock-source\" \
+             sink=\"mock-sink\" error=log sink error: HTTP 500: no entries=2 approx_bytes=34 \
+             backoff_ms=1\n",
+            "<3>ferrometer::log::shipper: log ship keeps failing source=\"mock-source\" \
+             sink=\"mock-sink\" error=log sink error: HTTP 500: no entries=2 approx_bytes=34 \
+             backoff_ms=1 failures=10 failing_secs=",
+            "<6>ferrometer::log::shipper: log shipper recovered source=\"mock-source\" \
+             sink=\"mock-sink\" failures=11 failing_secs=",
+        ] {
+            assert!(log.contains(line), "no {line:?} in:\n{log}");
+        }
+    }
+
+    #[test]
+    fn counts_failures_anew_after_an_answer_that_ends_the_row() {
+        let rejected = || Err(Error::SinkRejected("HTTP 400".into()));
+        let too_large = || Err(Error::SinkPayloadTooLarge("HTTP 413".into()));
+        for answer in [|| Ok(()), rejected, too_large] {
+            let answers = failures(9).chain([answer()]).chain(failures(9));
+            let (lines, log) = lines_about_failures(2, answers);
+            assert_eq!(lines, [WARNING; 18], "{:?}:\n{log}", answer());
+
+            let answers = failures(10).chain([answer()]).chain(failures(1));
+            let (lines, log) = lines_about_failures(2, answers);
+            let expected = [&[WARNING; 9][..], &[ERROR, RECOVERED, WARNING]].concat();
+            assert_eq!(lines, expected, "{:?}:\n{log}", answer());
         }
     }
 

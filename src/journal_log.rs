@@ -73,13 +73,12 @@ pub fn is_journal(stream: impl AsFd, journal_stream: Option<&OsStr>) -> bool {
     metadata.is_ok_and(|stream| journal_stream == &*format!("{}:{}", stream.dev(), stream.ino()))
 }
 
+/// What `log` logs in the journal's form, with the colors of the subscriber
+/// on, which the form leaves out.
 #[cfg(test)]
-mod tests {
+pub fn logged(log: impl FnOnce()) -> String {
     use std::io::{self, Write};
-    use std::os::unix::net::UnixStream;
-    use std::sync::{Arc, Mutex};
-
-    use super::*;
+    use std::sync::{Arc, Mutex, Once};
 
     #[derive(Clone, Default)]
     struct Output(Arc<Mutex<Vec<u8>>>);
@@ -94,21 +93,35 @@ mod tests {
         }
     }
 
-    /// What `log` logs in the journal's form, with the colors of the
-    /// subscriber on, which the form leaves out.
-    fn logged(log: impl FnOnce()) -> String {
-        let output = Output::default();
-        let writer = output.clone();
+    // An event that a test without a subscriber logs first can stay off in
+    // every thread, so they all get one.
+    static EVERYWHERE: Once = Once::new();
+    EVERYWHERE.call_once(|| {
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(Level::TRACE)
-            .with_ansi(true)
-            .with_writer(move || writer.clone())
-            .event_format(JournalFormat)
+            .with_writer(io::sink)
             .finish();
-        tracing::subscriber::with_default(subscriber, log);
-        let bytes = output.0.lock().unwrap().clone();
-        String::from_utf8(bytes).unwrap()
-    }
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    });
+
+    let output = Output::default();
+    let writer = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(Level::TRACE)
+        .with_ansi(true)
+        .with_writer(move || writer.clone())
+        .event_format(JournalFormat)
+        .finish();
+    tracing::subscriber::with_default(subscriber, log);
+    let bytes = output.0.lock().unwrap().clone();
+    String::from_utf8(bytes).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
 
     #[test]
     fn starts_a_line_with_the_priority_of_its_level() {

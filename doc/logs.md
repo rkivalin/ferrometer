@@ -164,11 +164,29 @@ and comes out a little larger than the request.
   were still ingested)` at `error`, with Loki's message, and goes on with
   the next batch.
 - **Anything else.** Loki can't be reached, or answers with another status,
-  such as `429` or `500`. ferrometer logs `log ship failed` at `warn`, and
-  sends the same batch again after a wait that grows from
+  such as `429` or `500`. ferrometer logs `log ship failed` at `warn`, with
+  the status and the start of the answer, and sends the same batch again
+  after a wait that grows from
   [`backoff-initial`](configuration.md#logsshippersnamebackoff-initial) to
   [`backoff-max`](configuration.md#logsshippersnamebackoff-max). The batch
   takes the entries that came meanwhile, up to its limits.
+
+From the tenth such failure of a shipper in a row on, ferrometer logs `log
+ship keeps failing` at `error` in place of `log ship failed`, with the
+number of failures as `failures` and the seconds since the first of them as
+`failing_secs`. With the default backoff the tenth comes 511 seconds, about
+eight and a half minutes, after the first, and later by the time that the
+requests take. The shipper still sends the batch until Loki takes it, and
+loses nothing meanwhile that the journal keeps. That is right for an outage,
+but Loki also answers some requests that it will never take with `500`, and
+then the shipper ships nothing newer until someone looks into it: the
+answer in the line says what Loki has against the batch ([When the receiver
+is down](production.md#logs)).
+
+An answer that ends the row, which is any that takes the batch or refuses it
+as too large or invalid, starts the count again. After ten failures or more,
+ferrometer then logs `log shipper recovered` at `info`, with how many there
+were and for how long.
 
 While Loki is down, the journal keeps the entries, and ferrometer holds
 nothing but the batch that it is trying to send. Once Loki takes it, the

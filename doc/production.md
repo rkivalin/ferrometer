@@ -227,6 +227,19 @@ meanwhile. Two things limit that:
   ferrometer drops those ([When Loki refuses a
   batch](logs.md#when-loki-refuses-a-batch)).
 
+From the tenth failure in a row on, about eight and a half minutes into an
+outage by default, a shipper logs `log ship keeps failing` at `error`
+instead, and once Loki takes a batch again, `log shipper recovered` at
+`info`. While other shippers and hosts still reach Loki, it isn't an outage:
+Loki answers some requests that it will never take with `500`, and the
+shipper gets no further until what Loki has against the batch is dealt with.
+The `error` in the line has Loki's answer, and `sink` the name of the
+shipper:
+
+```sh
+journalctl -u ferrometer -p err --grep 'log ship keeps failing'
+```
+
 ## Stopping and restarting
 
 On `SIGTERM`, which `systemctl stop` and `systemctl restart`, an upgrade of
@@ -330,6 +343,7 @@ in the receiver as series that stop. The lines to watch:
 | ------------ | ----- | ------------- |
 | `forward failed` | `warn` | A request to the receiver failed, and will be sent again. |
 | `log ship failed` | `warn` | A request to Loki failed, and will be sent again. |
+| `log ship keeps failing`, `log shipper recovered` | `error`, `info` | Ten requests of a shipper to Loki or more failed in a row, and Loki answered again ([When Loki refuses a batch](logs.md#when-loki-refuses-a-batch)). |
 | `sink rejected entries as invalid; dropping them (valid entries in the request were still ingested)` | `error` | Loki refused entries with `400`, and they are lost. |
 | `sink rejected batch as too large, splitting` | `warn` | Loki refused a request as too large, and gets it in parts. |
 | `dropping log entry: sink rejects it as too large on its own` | `error` | Loki refused an entry as too large, and it is lost. |

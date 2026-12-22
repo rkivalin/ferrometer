@@ -69,12 +69,13 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
 - `log/` has the log shippers, which only a build with both log features
   has. `shipper.rs` moves batches from a source to a sink, as `source.rs`
   and `sink.rs` define them: it retries with backoff, splits a batch that
-  the sink refuses as too large, logs and acks one that the sink rejects
-  as invalid, and acks the cursor of a batch to the source once it is
-  delivered. `source/journald.rs` reads the journal through libsystemd and
-  keeps the cursor file, and `sink/loki.rs` posts to Loki's push API, with
-  its protobuf types written by hand. `error.rs` has the errors of every
-  part, and the errors of a sink tell the shipper what to do.
+  the sink refuses as too large, logs and acks one that the sink rejects as
+  invalid, logs at `error` from the tenth other failure in a row on, and
+  acks the cursor of a batch to the source once it is delivered.
+  `source/journald.rs` reads the journal through libsystemd and keeps the
+  cursor file, and `sink/loki.rs` posts to Loki's push API, with its
+  protobuf types written by hand. `error.rs` has the errors of every part,
+  and the errors of a sink tell the shipper what to do.
 - `proto/` holds the protobuf files of OTLP's metrics, from
   OpenTelemetry, which `build.rs` compiles with `protoc` in a build with
   `forwarder-otlphttp`, and `src/proto/mod.rs` includes what that makes.
