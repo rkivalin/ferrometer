@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::num::IntErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -268,7 +269,7 @@ pub struct ShipperConfig {
         default = "default_shipper_backoff_initial"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub backoff_initial: Duration,
+    pub backoff_initial: DurationSetting,
     /// The longest wait between two attempts that fail. It has to be at least
     /// `"1s"`.
     #[serde(
@@ -276,15 +277,15 @@ pub struct ShipperConfig {
         default = "default_shipper_backoff_max"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub backoff_max: Duration,
+    pub backoff_max: DurationSetting,
 }
 
-fn default_shipper_backoff_initial() -> Duration {
-    Duration::from_secs(1)
+fn default_shipper_backoff_initial() -> DurationSetting {
+    DurationSetting::from_secs(1)
 }
 
-fn default_shipper_backoff_max() -> Duration {
-    Duration::from_secs(300)
+fn default_shipper_backoff_max() -> DurationSetting {
+    DurationSetting::from_secs(300)
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -326,7 +327,7 @@ pub struct JournaldSourceConfig {
         default = "default_journald_batch_wait"
     )]
     #[schemars(with = "DurationText")]
-    pub batch_wait: Duration,
+    pub batch_wait: DurationSetting,
     /// The file where the shipper keeps its place in the journal, which is
     /// `/var/lib/ferrometer/journal.cursor` under the systemd unit by
     /// default. It takes placeholders, and its directory is created if it
@@ -404,8 +405,8 @@ fn default_journald_batch_max_bytes() -> usize {
     1_000_000
 }
 
-fn default_journald_batch_wait() -> Duration {
-    Duration::from_secs(5)
+fn default_journald_batch_wait() -> DurationSetting {
+    DurationSetting::from_secs(5)
 }
 
 fn default_journald_cursor_file() -> PathBuf {
@@ -538,7 +539,7 @@ pub struct PrometheusCollectorConfig {
         default = "default_interval"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub interval: Duration,
+    pub interval: DurationSetting,
     /// How long a scrape may take, from the request to the end of the
     /// answer. A scrape that takes longer fails, and `up` is `0` for it. It
     /// has to be at least `"1s"`, and shorter than `max-runtime`.
@@ -547,7 +548,7 @@ pub struct PrometheusCollectorConfig {
         default = "default_prometheus_scrape_timeout"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub scrape_timeout: Duration,
+    pub scrape_timeout: DurationSetting,
     /// How long a collection may take. A collection that takes longer is
     /// ended and gives no metrics, and ferrometer logs `collector exceeded
     /// max_runtime, aborted` at `warn`. It has to be longer than
@@ -559,7 +560,7 @@ pub struct PrometheusCollectorConfig {
         default = "default_prometheus_max_runtime"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub max_runtime: Duration,
+    pub max_runtime: DurationSetting,
     #[serde(flatten)]
     pub auth: AuthConfig,
     #[serde(flatten)]
@@ -576,12 +577,12 @@ pub struct PrometheusCollectorConfig {
     _unknown: DenyUnknownFields,
 }
 
-fn default_prometheus_scrape_timeout() -> Duration {
-    Duration::from_secs(10)
+fn default_prometheus_scrape_timeout() -> DurationSetting {
+    DurationSetting::from_secs(10)
 }
 
-fn default_prometheus_max_runtime() -> Duration {
-    Duration::from_secs(15)
+fn default_prometheus_max_runtime() -> DurationSetting {
+    DurationSetting::from_secs(15)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -598,7 +599,7 @@ pub struct UnixCollectorConfig {
         default = "default_interval"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub interval: Duration,
+    pub interval: DurationSetting,
     /// How long a collection may take. A collection that takes longer is
     /// ended and gives no metrics, and ferrometer logs `collector exceeded
     /// max_runtime, aborted` at `warn`. The system collector reads files
@@ -609,7 +610,7 @@ pub struct UnixCollectorConfig {
         default = "default_unix_max_runtime"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub max_runtime: Duration,
+    pub max_runtime: DurationSetting,
     /// The block devices that the `disk` sub-collector reports, as a regular
     /// expression over their names in `/proc/diskstats`. The default takes
     /// whole NVMe, SCSI and virtio disks and leaves out their partitions.
@@ -666,8 +667,8 @@ pub struct UnixCollectorConfig {
     pub static_labels: std::collections::BTreeMap<String, String>,
 }
 
-fn default_unix_max_runtime() -> Duration {
-    Duration::from_secs(5)
+fn default_unix_max_runtime() -> DurationSetting {
+    DurationSetting::from_secs(5)
 }
 
 fn default_true() -> bool {
@@ -710,7 +711,7 @@ pub struct OtlphttpForwarderConfig {
     /// least `"1s"`.
     #[serde(deserialize_with = "deserialize_duration", default = "default_timeout")]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub timeout: Duration,
+    pub timeout: DurationSetting,
     /// How many metrics the forwarder holds while they wait to be sent.
     /// Past it, the oldest batches are dropped, without a log line. Each
     /// metric in the buffer takes about 60 bytes.
@@ -732,7 +733,7 @@ pub struct OtlphttpForwarderConfig {
         default = "default_backoff_initial"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub backoff_initial: Duration,
+    pub backoff_initial: DurationSetting,
     /// The longest wait between two requests that fail. It has to be at least
     /// `"1s"`.
     #[serde(
@@ -740,7 +741,7 @@ pub struct OtlphttpForwarderConfig {
         default = "default_backoff_max"
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
-    pub backoff_max: Duration,
+    pub backoff_max: DurationSetting,
     /// The attributes of the OTLP resource, which every request carries for
     /// all its metrics, as a table of names and values, such as
     /// `{ "service.instance.id" = "${instance.name}" }`. Their values take
@@ -767,8 +768,8 @@ pub enum Compression {
 
 // Defaults
 
-fn default_interval() -> Duration {
-    Duration::from_secs(15)
+fn default_interval() -> DurationSetting {
+    DurationSetting::from_secs(15)
 }
 
 fn default_disk_devices() -> String {
@@ -797,8 +798,8 @@ fn default_unix_collectors() -> Vec<String> {
     SUB_COLLECTORS.iter().map(|s| (*s).to_string()).collect()
 }
 
-fn default_timeout() -> Duration {
-    Duration::from_secs(30)
+fn default_timeout() -> DurationSetting {
+    DurationSetting::from_secs(30)
 }
 
 fn default_buffer_max_metrics() -> usize {
@@ -809,12 +810,12 @@ fn default_request_max_metrics() -> usize {
     10_000
 }
 
-fn default_backoff_initial() -> Duration {
-    Duration::from_secs(1)
+fn default_backoff_initial() -> DurationSetting {
+    DurationSetting::from_secs(1)
 }
 
-fn default_backoff_max() -> Duration {
-    Duration::from_secs(300)
+fn default_backoff_max() -> DurationSetting {
+    DurationSetting::from_secs(300)
 }
 
 // JSON Schema
@@ -834,7 +835,7 @@ impl JsonSchema for DurationText {
             "description": "A whole number of seconds, minutes or hours, as in `\"30s\"`, \
                 `\"5m\"` or `\"1h\"`. Other units, fractions and combinations, such as `\"1d\"`, \
                 `\"500ms\"`, `\"1.5h\"` or `\"1h30m\"`, are refused, and so is a number without \
-                quotes.",
+                quotes. The longest is a year, `\"8760h\"`.",
         })
     }
 }
@@ -921,7 +922,48 @@ pub fn spelled_size(bytes: u64) -> String {
 
 // Duration parsing
 
-fn deserialize_duration<'de, D>(deserializer: D) -> std::result::Result<Duration, D::Error>
+/// The longest duration that a setting takes, a year of 365 days. Adding it
+/// to the time now can't overflow.
+const LONGEST_DURATION: Duration = Duration::from_secs(365 * 24 * 3600);
+
+/// The value of a setting that is a duration, as a [`Duration`] of no more
+/// than `LONGEST_DURATION`. One that the file has longer than that is cut
+/// off there, and `validate_length` refuses it.
+#[derive(Debug, Clone)]
+pub struct DurationSetting {
+    duration: Duration,
+    /// What the file says, for a duration that is too long.
+    too_long: Option<String>,
+}
+
+impl DurationSetting {
+    pub const fn from_secs(seconds: u64) -> Self {
+        Self {
+            duration: Duration::from_secs(seconds),
+            too_long: None,
+        }
+    }
+}
+
+impl std::ops::Deref for DurationSetting {
+    type Target = Duration;
+
+    fn deref(&self) -> &Duration {
+        &self.duration
+    }
+}
+
+/// Serializes the duration alone, which is how the schema gets a default.
+impl Serialize for DurationSetting {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.duration.serialize(serializer)
+    }
+}
+
+fn deserialize_duration<'de, D>(deserializer: D) -> std::result::Result<DurationSetting, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -929,23 +971,26 @@ where
     parse_duration(&s).map_err(serde::de::Error::custom)
 }
 
-fn parse_duration(s: &str) -> std::result::Result<Duration, String> {
-    if let Some(n) = s.strip_suffix('s') {
-        Ok(Duration::from_secs(
-            n.parse::<u64>().map_err(|e| e.to_string())?,
-        ))
-    } else if let Some(n) = s.strip_suffix('m') {
-        Ok(Duration::from_secs(
-            n.parse::<u64>().map_err(|e| e.to_string())? * 60,
-        ))
-    } else if let Some(n) = s.strip_suffix('h') {
-        Ok(Duration::from_secs(
-            n.parse::<u64>().map_err(|e| e.to_string())? * 3600,
-        ))
-    } else {
-        Err(format!(
-            "invalid duration '{s}': expected suffix s, m, or h"
-        ))
+fn parse_duration(s: &str) -> std::result::Result<DurationSetting, String> {
+    let units = [('s', 1), ('m', 60), ('h', 3600)];
+    let (number, unit) = units
+        .into_iter()
+        .find_map(|(suffix, seconds)| Some((s.strip_suffix(suffix)?, seconds)))
+        .ok_or_else(|| format!("invalid duration '{s}': expected suffix s, m, or h"))?;
+    let seconds = match number.parse::<u64>() {
+        Ok(number) => number.checked_mul(unit),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    match seconds.map(Duration::from_secs) {
+        Some(duration) if duration <= LONGEST_DURATION => Ok(DurationSetting {
+            duration,
+            too_long: None,
+        }),
+        _ => Ok(DurationSetting {
+            duration: LONGEST_DURATION,
+            too_long: Some(s.to_owned()),
+        }),
     }
 }
 
@@ -998,14 +1043,27 @@ fn parse_byte_size(s: &str) -> std::result::Result<usize, String> {
 
 // Config loading and validation
 
-/// Refuses a duration of zero for `setting` of the table that `ctx` names.
-fn not_zero(ctx: &str, setting: &str, value: Duration) -> Result<()> {
+/// Refuses a duration above `LONGEST_DURATION` for `setting` of the table
+/// that `ctx` names.
+fn validate_length(ctx: &str, setting: &str, value: &DurationSetting) -> Result<()> {
+    if let Some(written) = &value.too_long {
+        return Err(Error::Config(format!(
+            "{ctx}: {setting}, {written}, must be at most {}",
+            spelled_duration(LONGEST_DURATION.as_secs())
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a duration of zero, and one above `LONGEST_DURATION`, for
+/// `setting` of the table that `ctx` names.
+fn validate_duration(ctx: &str, setting: &str, value: &DurationSetting) -> Result<()> {
     if value.is_zero() {
         return Err(Error::Config(format!(
             "{ctx}: {setting} must be at least 1s"
         )));
     }
-    Ok(())
+    validate_length(ctx, setting, value)
 }
 
 /// Refuses a table of labels, `setting` of the table that `ctx` names, with
@@ -1049,11 +1107,12 @@ fn validate_loki_metadata(
     Ok(())
 }
 
-/// Refuses a backoff of zero, and one that starts above its longest wait.
-fn validate_backoff(ctx: &str, initial: Duration, max: Duration) -> Result<()> {
-    not_zero(ctx, "backoff-initial", initial)?;
-    not_zero(ctx, "backoff-max", max)?;
-    if initial > max {
+/// Refuses a backoff of zero or above `LONGEST_DURATION`, and one that
+/// starts above its longest wait.
+fn validate_backoff(ctx: &str, initial: &DurationSetting, max: &DurationSetting) -> Result<()> {
+    validate_duration(ctx, "backoff-initial", initial)?;
+    validate_duration(ctx, "backoff-max", max)?;
+    if **initial > **max {
         return Err(Error::Config(format!(
             "{ctx}: backoff-initial must not exceed backoff-max"
         )));
@@ -1179,8 +1238,8 @@ impl Config {
         for (name, shipper) in &self.logs.shippers {
             validate_backoff(
                 &format!("shipper {name}"),
-                shipper.backoff_initial,
-                shipper.backoff_max,
+                &shipper.backoff_initial,
+                &shipper.backoff_max,
             )?;
             match &shipper.source {
                 LogSourceConfig::Journald(c) => {
@@ -1189,6 +1248,11 @@ impl Config {
                             "shipper {name} source: batch-size must be greater than 0"
                         )));
                     }
+                    validate_length(
+                        &format!("shipper {name} source"),
+                        "batch-wait",
+                        &c.batch_wait,
+                    )?;
                 }
             }
             match &shipper.sink {
@@ -1212,8 +1276,8 @@ impl Config {
 
     fn validate_unix_collector(&self, name: &str, config: &UnixCollectorConfig) -> Result<()> {
         let ctx = format!("collector {name}");
-        not_zero(&ctx, "interval", config.interval)?;
-        not_zero(&ctx, "max-runtime", config.max_runtime)?;
+        validate_duration(&ctx, "interval", &config.interval)?;
+        validate_duration(&ctx, "max-runtime", &config.max_runtime)?;
 
         #[cfg(feature = "collector-unix")]
         {
@@ -1259,9 +1323,10 @@ impl Config {
             )));
         }
         let ctx = format!("collector {name}");
-        not_zero(&ctx, "interval", config.interval)?;
-        not_zero(&ctx, "scrape-timeout", config.scrape_timeout)?;
-        if config.max_runtime <= config.scrape_timeout {
+        validate_duration(&ctx, "interval", &config.interval)?;
+        validate_duration(&ctx, "scrape-timeout", &config.scrape_timeout)?;
+        validate_length(&ctx, "max-runtime", &config.max_runtime)?;
+        if *config.max_runtime <= *config.scrape_timeout {
             return Err(Error::Config(format!(
                 "{ctx}: max-runtime, {}, must be longer than scrape-timeout, {}",
                 spelled_duration(config.max_runtime.as_secs()),
@@ -1296,8 +1361,8 @@ impl Config {
             )));
         }
         let ctx = format!("forwarder {name}");
-        not_zero(&ctx, "timeout", config.timeout)?;
-        validate_backoff(&ctx, config.backoff_initial, config.backoff_max)
+        validate_duration(&ctx, "timeout", &config.timeout)?;
+        validate_backoff(&ctx, &config.backoff_initial, &config.backoff_max)
     }
 }
 
@@ -1513,7 +1578,10 @@ client-key-file = "/etc/ferrometer/client.key"
     fn spells_a_default_as_the_file_does() {
         for seconds in [0, 1, 5, 15, 60, 90, 300, 3600, 5400, 86_400] {
             let spelled = spelled_duration(seconds);
-            assert_eq!(parse_duration(&spelled), Ok(Duration::from_secs(seconds)));
+            assert_eq!(
+                parse_duration(&spelled).map(|parsed| *parsed),
+                Ok(Duration::from_secs(seconds))
+            );
         }
         assert_eq!(spelled_duration(300), "5m");
         for bytes in [0, 1, 999, 1000, 1_000_000, 1_048_576, 4_000_000_000] {
@@ -1633,6 +1701,88 @@ endpoint = "http://127.0.0.1:3100"
                     ),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn refuses_a_duration_of_more_than_a_year() {
+        let tables = [
+            (
+                "metrics.collectors.system",
+                "collector system",
+                &["interval", "max-runtime"][..],
+            ),
+            (
+                "metrics.collectors.haproxy",
+                "collector haproxy",
+                &["interval", "scrape-timeout", "max-runtime"],
+            ),
+            (
+                "metrics.forwarders.local",
+                "forwarder local",
+                &["timeout", "backoff-initial", "backoff-max"],
+            ),
+            (
+                "logs.shippers.journal",
+                "shipper journal",
+                &["backoff-initial", "backoff-max"],
+            ),
+            (
+                "logs.shippers.journal.source",
+                "shipper journal source",
+                &["batch-wait"],
+            ),
+        ];
+        let too_long = [
+            "31536001s",
+            "525601m",
+            "8761h",
+            // They overflow a count of seconds, and the last two any number.
+            "307445734561825861m",
+            "5124095576030432h",
+            "18446744073709551616s",
+            "99999999999999999999999h",
+        ];
+        for (table, ctx, settings) in tables {
+            for setting in settings {
+                for value in too_long {
+                    assert_refused(
+                        table,
+                        &format!("{setting} = \"{value}\""),
+                        &format!("{ctx}: {setting}, {value}, must be at most 8760h"),
+                    );
+                }
+                // Those that another setting may not be shorter than.
+                let needs = match *setting {
+                    "backoff-initial" => "backoff-max = \"8760h\"",
+                    "scrape-timeout" => continue,
+                    _ => "",
+                };
+                for value in ["31536000s", "525600m", "8760h"] {
+                    assert_taken(table, &format!("{setting} = \"{value}\"\n{needs}"));
+                }
+            }
+        }
+        // A max-runtime has to be longer.
+        assert_taken(
+            "metrics.collectors.haproxy",
+            "scrape-timeout = \"31535999s\"\nmax-runtime = \"31536000s\"",
+        );
+        assert_refused(
+            "metrics.collectors.haproxy",
+            "scrape-timeout = \"8760h\"",
+            "collector haproxy: max-runtime, 15s, must be longer than scrape-timeout, 8760h",
+        );
+    }
+
+    #[test]
+    fn holds_no_duration_that_overflows_a_time() {
+        for written in ["8760h", "8761h", "99999999999999999999h"] {
+            let held = *parse_duration(written).unwrap();
+            assert_eq!(held, LONGEST_DURATION, "{written}");
+            // A backoff doubles before it is cut to its longest wait.
+            let later = std::time::Instant::now().checked_add(held * 2);
+            assert!(later.is_some(), "{written}");
         }
     }
 

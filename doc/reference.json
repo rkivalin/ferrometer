@@ -44,7 +44,7 @@
   "configuration": {
     "$defs": {
       "duration": {
-        "description": "A whole number of seconds, minutes or hours, as in `\"30s\"`, `\"5m\"` or `\"1h\"`. Other units, fractions and combinations, such as `\"1d\"`, `\"500ms\"`, `\"1.5h\"` or `\"1h30m\"`, are refused, and so is a number without quotes.",
+        "description": "A whole number of seconds, minutes or hours, as in `\"30s\"`, `\"5m\"` or `\"1h\"`. Other units, fractions and combinations, such as `\"1d\"`, `\"500ms\"`, `\"1.5h\"` or `\"1h30m\"`, are refused, and so is a number without quotes. The longest is a year, `\"8760h\"`.",
         "pattern": "^[0-9]+[smh]$",
         "type": "string"
       },

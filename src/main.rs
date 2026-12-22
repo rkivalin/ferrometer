@@ -268,8 +268,8 @@ async fn spawn_logs(
         let shipper = Shipper::new(
             source,
             sink,
-            shipper_config.backoff_initial,
-            shipper_config.backoff_max,
+            *shipper_config.backoff_initial,
+            *shipper_config.backoff_max,
         );
         let shutdown = shutdown.clone();
         tasks.spawn_local(

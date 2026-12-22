@@ -242,8 +242,8 @@ fn submit_batch(finished: &mut Vec<Finished>, forwarders: &[Arc<dyn Forwarder>])
 
 fn collector_schedule_params(cc: &CollectorConfig) -> (Duration, Duration) {
     match cc {
-        CollectorConfig::Unix(c) => (c.interval, c.max_runtime),
-        CollectorConfig::Prometheus(c) => (c.interval, c.max_runtime),
+        CollectorConfig::Unix(c) => (*c.interval, *c.max_runtime),
+        CollectorConfig::Prometheus(c) => (*c.interval, *c.max_runtime),
     }
 }
 

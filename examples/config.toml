@@ -10,7 +10,8 @@
 # `ferrometer config-check` then says what is still missing or wrong. It
 # can't tell that a name or an endpoint is still the one of this example.
 #
-# All durations use suffix notation: "15s", "5m", "1h".
+# All durations use suffix notation: "15s", "5m", "1h". The longest is a
+# year, "8760h".
 #
 # String values may contain placeholders, resolved at config load time:
 #   ${instance.name}    — [instance].name from this file

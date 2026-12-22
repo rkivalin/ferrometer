@@ -25,7 +25,9 @@ A **duration** is a whole number of seconds, minutes or hours: `"30s"`,
 `"5m"`, `"1h"`. Other units, fractions and combinations, such as `"1d"`,
 `"500ms"`, `"1.5h"` or `"1h30m"`, are refused, and so is a number without
 quotes. A duration of zero, such as `"0s"`, is refused too, except for
-[`batch-wait`](#logsshippersnamesourcebatch-wait).
+[`batch-wait`](#logsshippersnamesourcebatch-wait). The longest duration is
+a year, `"8760h"`, `"525600m"` or `"31536000s"`, and a longer one is
+refused.
 
 A **size** is a whole number of bytes, or a string with a unit: `K` or
 `kB`, `M` or `MB`, `G` or `GB` for powers of 1000, and `KiB`, `MiB` or `GiB`

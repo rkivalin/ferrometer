@@ -111,7 +111,7 @@ impl JournaldSource {
             batch_size: config.batch_size,
             batch_max_bytes: config.batch_max_bytes,
             pending: None,
-            batch_wait: config.batch_wait,
+            batch_wait: *config.batch_wait,
             labels_map: config.labels.clone(),
             static_labels,
             metadata_map: config.metadata.clone(),
@@ -532,6 +532,7 @@ fn read_saved_cursor(path: &PathBuf) -> Result<Option<Cursor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DurationSetting;
 
     #[test]
     fn failed_cursor_write_leaves_file_behind_until_a_later_write_succeeds() {
@@ -599,7 +600,7 @@ mod tests {
         let config = JournaldSourceConfig {
             batch_size: 1,
             batch_max_bytes: 0,
-            batch_wait: Duration::ZERO,
+            batch_wait: DurationSetting::from_secs(0),
             // Never written: nothing is acked.
             cursor_file: std::env::temp_dir().join("ferrometer-journald-test-unused.cursor"),
             runtime_only: false,

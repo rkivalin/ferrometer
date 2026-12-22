@@ -76,7 +76,7 @@ impl OtlphttpForwarder {
 
         let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
         let client = builder
-            .timeout(config.timeout)
+            .timeout(*config.timeout)
             .build()
             .map_err(|e| Error::Forwarder(format!("failed to create HTTP client: {e}")))?;
 
@@ -97,8 +97,8 @@ impl OtlphttpForwarder {
             compression: config.compression.clone(),
             buffer_max_metrics: config.buffer_max_metrics,
             request_max_metrics: config.request_max_metrics,
-            backoff_initial: config.backoff_initial,
-            backoff_max: config.backoff_max,
+            backoff_initial: *config.backoff_initial,
+            backoff_max: *config.backoff_max,
             resource_attributes,
             state: Mutex::new(BufferState {
                 batches: VecDeque::new(),

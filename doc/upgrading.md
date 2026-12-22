@@ -98,6 +98,8 @@ The release after `0.6.0` is the first of the versions `1.N`:
     `max-runtime`, `scrape-timeout`, `timeout`, `backoff-initial` and
     `backoff-max`: write `"1s"` or more, or leave the setting out for its
     default. `batch-wait = "0s"` still works.
+  - A duration of more than a year, such as `interval = "10000h"`, in any
+    setting: write `"8760h"` or less.
   - `batch-size = 0`, which shipped nothing: write `1` or more, or leave it
     out for the default.
   - A `max-runtime` of a scraper that isn't longer than its

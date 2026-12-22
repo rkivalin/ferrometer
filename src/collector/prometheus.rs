@@ -35,7 +35,7 @@ impl PrometheusScraper {
 
         let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
         let client = builder
-            .timeout(config.scrape_timeout)
+            .timeout(*config.scrape_timeout)
             .build()
             .map_err(|e| Error::Collector(format!("failed to create HTTP client: {e}")))?;
 
