@@ -125,4 +125,7 @@ the newest release gets fixes.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+ferrometer is under the MIT license, in [LICENSE](LICENSE). The protocol
+definitions under `proto/opentelemetry/` are from the OpenTelemetry project,
+under the Apache License 2.0, in
+[proto/opentelemetry/LICENSE](proto/opentelemetry/LICENSE).

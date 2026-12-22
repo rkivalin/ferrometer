@@ -87,6 +87,7 @@ COPY --from=build /out out
 COPY examples examples
 COPY release release
 COPY LICENSE README.md ./
+COPY proto/opentelemetry/LICENSE proto/opentelemetry/LICENSE
 RUN <<EOF
 set -eu
 : "${FERROMETER_VERSION:?the build needs FERROMETER_VERSION}"
@@ -101,6 +102,7 @@ nfpm package --config release/nfpm.yaml --packager archlinux --target /dist/
 name=ferrometer-$FERROMETER_VERSION-$arch-linux
 mkdir "/tmp/$name"
 cp out/ferrometer examples/ferrometer.service examples/config.toml LICENSE README.md "/tmp/$name/"
+cp proto/opentelemetry/LICENSE "/tmp/$name/LICENSE-opentelemetry-proto"
 tar -C /tmp -czf "/dist/$name.tar.gz" "$name"
 EOF
 

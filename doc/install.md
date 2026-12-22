@@ -55,14 +55,15 @@ sudo pacman -U ferrometer-<version>-1-x86_64.pkg.tar.zst
 ```
 
 On aarch64, the package is `ferrometer-<version>-1-aarch64.pkg.tar.zst`. It
-installs the same files as the `.deb`, and leaves the unit disabled too.
+installs the same files as the `.deb`, but for the [licenses](#licenses), and
+leaves the unit disabled too.
 
 ### The binary
 
 `ferrometer-<version>-x86_64-linux.tar.gz` and
 `ferrometer-<version>-aarch64-linux.tar.gz` hold a folder of their own
-name, with the binary, the unit, the example configuration and the
-license. The unit runs `/usr/bin/ferrometer`:
+name, with the binary, the unit, the example configuration, the README and
+the [licenses](#licenses). The unit runs `/usr/bin/ferrometer`:
 
 ```sh
 curl -fLO https://github.com/rkivalin/ferrometer/releases/download/v<version>/ferrometer-<version>-x86_64-linux.tar.gz
@@ -74,6 +75,15 @@ sudo install -d /etc/ferrometer
 sudo install -m 0644 config.toml /etc/ferrometer/config.toml
 sudo systemctl daemon-reload
 ```
+
+### Licenses
+
+ferrometer is under the MIT license. The binary contains code generated from
+the protocol definitions of the OpenTelemetry project, which are under the
+Apache License 2.0. The `.deb` names both in
+`/usr/share/doc/ferrometer/copyright`. The Arch package has the texts in
+`/usr/share/licenses/ferrometer/`, and an archive in its folder, as `LICENSE`
+and `LICENSE-opentelemetry-proto`.
 
 ### Checking a download
 

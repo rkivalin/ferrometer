@@ -76,6 +76,9 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
 - `proto/` holds the protobuf files of OTLP's metrics, from
   OpenTelemetry, which `build.rs` compiles with `protoc` in a build with
   `forwarder-otlphttp`, and `src/proto/mod.rs` includes what that makes.
+  They are under the Apache License 2.0, whose text is
+  `proto/opentelemetry/LICENSE`, and the rest is under the MIT license, in
+  `LICENSE`.
 - `tests/shutdown.rs` runs the binary and stops it with SIGTERM and with
   SIGINT, and `tests/log.rs` runs it with its log going to each kind of
   stream, as below.
@@ -87,7 +90,8 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   the settings of its comments too.
 - `Dockerfile` builds a release for amd64 and arm64: the binary, its
   archives, and the `.deb` and Arch packages that `release/nfpm.yaml`
-  describes, with the maintainer scripts of the `.deb` in `release/deb/`.
+  describes, with the maintainer scripts and the copyright file of the
+  `.deb` in `release/deb/`. The copyright file repeats the text of `LICENSE`.
   `release/publish.sh` builds a release with it and publishes it, for the
   platforms that `release/publish.conf` names. `.dockerignore` lets only
   what the build needs into its context, `doc/` and `examples/` among it,
@@ -377,8 +381,10 @@ in the same commit:
 A release is a signed tag, such as `v1.240`, and a GitHub release of it
 with what the Dockerfile's `dist` target builds for the platforms of
 `release/publish.conf`, the archives and the `.deb` and Arch packages for
-x86_64 and aarch64 Linux, and `SHA256SUMS` with its signature. There is no
-container image.
+x86_64 and aarch64 Linux, and `SHA256SUMS` with its signature. Each package
+and archive carries the MIT license of ferrometer and the Apache License 2.0
+of the files in `proto/opentelemetry/`, which the `.deb` names in its
+copyright file by the path of Debian's copy. There is no container image.
 
 - The version is the base number, the first part of the version in
   `Cargo.toml`, which stays `N.0.0`, and the build number, the count of
