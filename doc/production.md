@@ -272,18 +272,29 @@ ferrometer logs to standard output, which the journal keeps under systemd:
 journalctl -u ferrometer
 ```
 
-When systemd connects its standard output to the journal, which it says in
-`JOURNAL_STREAM`, ferrometer writes each line with no time of its own and
-with its level as the syslog priority, which the journal takes for the
+When its standard output is the stream to the journal that systemd names
+in `JOURNAL_STREAM`, ferrometer writes each line with no time of its own
+and with its level as the syslog priority, which the journal takes for the
 entry's own: `error` is `err`, `warn` is `warning`, `info` is `info`, and
-`debug` and `trace` are `debug`. So `journalctl -u ferrometer -p warning`
-shows what went wrong. The message of an entry reads:
+`debug` and `trace` are `debug`. So this shows what went wrong:
+
+```sh
+journalctl -u ferrometer -p warning
+```
+
+The message of an entry reads:
 
 ```text
 ferrometer::pipeline: pipeline started collectors=1 forwarders=1
 ```
 
-Elsewhere, as in a terminal, a line has the time and the level:
+The journal makes an entry of each line, so a message of several lines,
+such as a `forward failed` with the page that a proxy answered, is several
+entries, all with the priority of the message.
+
+Everywhere else a line has the time and the level, also when a service
+sends the output of ferrometer to a file or a pipe. On a terminal it has
+colors too, unless `NO_COLOR` is set:
 
 ```text
 2026-12-20T22:36:06.884137Z  INFO ferrometer::pipeline: pipeline started collectors=1 forwarders=1

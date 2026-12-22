@@ -612,11 +612,11 @@
       "name": "RUST_LOG"
     },
     {
-      "help": "Set to anything but an empty string, leaves the colors out of ferrometer's log. A log for the journal has none anyway.",
+      "help": "Set to anything but an empty string, leaves the colors out of ferrometer's log on a terminal. Anywhere else the log has none anyway.",
       "name": "NO_COLOR"
     },
     {
-      "help": "Set by systemd for a service whose standard output goes to the journal. While it is set, ferrometer writes its log for the journal: each line with its priority, such as `<6>`, and the module, without the time and the colors.",
+      "help": "Set by systemd for a service whose output goes to the journal, to the device and the inode of that stream. When they are those of its standard output, ferrometer writes its log for the journal: each line with its priority, such as `<6>`, without the time and the colors.",
       "name": "JOURNAL_STREAM"
     },
     {

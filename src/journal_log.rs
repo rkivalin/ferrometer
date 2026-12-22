@@ -1,18 +1,21 @@
-//! `tracing-subscriber` event formatter that emits lines in the syslog-style
-//! `<N>` priority-prefix form journald parses out of stdout (see `sd-daemon(3)`,
-//! "Logging" section). Used when `JOURNAL_STREAM` is set, i.e. when our stdout
-//! is hooked up to the journal.
-//!
-//! Without this, every line would land in the journal at PRIORITY=info and
-//! carry a duplicated timestamp ahead of journald's own. With it, each entry
-//! gets the right priority and journalctl displays it cleanly.
+//! ferrometer's own log in the form that the journal takes from the standard
+//! output of a service: each line starts with its syslog priority as `<N>`,
+//! as sd-daemon(3) says, and has no time, no level and no colors. The
+//! journal keeps a time of its own for each entry, and removes the prefix.
 
+use std::ffi::OsStr;
 use std::fmt;
+use std::fs::File;
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, format::Writer};
 use tracing_subscriber::registry::LookupSpan;
 
+/// Formats an event as `<N>target: fields`. The journal makes an entry of
+/// each line, so each further line of an event with newlines in it starts
+/// with `<N>` too.
 pub struct JournalFormat;
 
 impl<S, N> FormatEvent<S, N> for JournalFormat
@@ -26,22 +29,138 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        // Map tracing levels to syslog priority numbers per RFC 5424.
         let priority = match *event.metadata().level() {
             Level::ERROR => 3,                // err
             Level::WARN => 4,                 // warning
             Level::INFO => 6,                 // info
             Level::DEBUG | Level::TRACE => 7, // debug
         };
-        write!(writer, "<{priority}>")?;
-        write!(writer, "{}: ", event.metadata().target())?;
-        ctx.field_format().format_fields(writer.by_ref(), event)?;
-        writeln!(writer)
+        let mut text = format!("{}: ", event.metadata().target());
+        ctx.field_format()
+            .format_fields(Writer::new(&mut text), event)?;
+        for line in text.split('\n') {
+            writeln!(writer, "<{priority}>{line}")?;
+        }
+        Ok(())
     }
 }
 
-/// True when systemd has hooked our stdout to the journal. The variable
-/// holds `<dev>:<inode>` of the stream and is documented in systemd.exec(5).
-pub fn under_journald() -> bool {
-    std::env::var_os("JOURNAL_STREAM").is_some()
+/// Whether `stream` is the stream of the journal that `journal_stream`, the
+/// value of `JOURNAL_STREAM`, names as `<device>:<inode>`, as systemd.exec(5)
+/// says. The variable alone doesn't tell: the processes that a service
+/// starts inherit it, wherever their output goes.
+pub fn is_journal(stream: impl AsFd, journal_stream: Option<&OsStr>) -> bool {
+    let Some(journal_stream) = journal_stream else {
+        return false;
+    };
+    let metadata = stream
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|stream| File::from(stream).metadata());
+    metadata.is_ok_and(|stream| journal_stream == &*format!("{}:{}", stream.dev(), stream.ino()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What `log` logs in the journal's form, with the colors of the
+    /// subscriber on, which the form leaves out.
+    fn logged(log: impl FnOnce()) -> String {
+        let output = Output::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(Level::TRACE)
+            .with_ansi(true)
+            .with_writer(move || writer.clone())
+            .event_format(JournalFormat)
+            .finish();
+        tracing::subscriber::with_default(subscriber, log);
+        let bytes = output.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn starts_a_line_with_the_priority_of_its_level() {
+        let output = logged(|| {
+            tracing::error!(target: "demo", "one");
+            tracing::warn!(target: "demo", count = 2, "two");
+            tracing::info!(target: "demo", name = "x", "three");
+            tracing::debug!(target: "demo", "four");
+            tracing::trace!(target: "demo", "five");
+        });
+        assert_eq!(
+            output,
+            "<3>demo: one\n\
+             <4>demo: two count=2\n\
+             <6>demo: three name=\"x\"\n\
+             <7>demo: four\n\
+             <7>demo: five\n"
+        );
+    }
+
+    #[test]
+    fn starts_each_line_of_an_event_with_the_priority() {
+        let output = logged(|| {
+            let error = "HTTP 502: <html>\n\n<b>bad gateway</b>\n";
+            tracing::warn!(target: "demo", error = %error, attempt = 1, "failed\ntwice");
+        });
+        assert_eq!(
+            output,
+            "<4>demo: failed\n\
+             <4>twice error=HTTP 502: <html>\n\
+             <4>\n\
+             <4><b>bad gateway</b>\n\
+             <4> attempt=1\n"
+        );
+    }
+
+    #[test]
+    fn takes_only_the_stream_that_the_variable_names_for_the_journal() {
+        let (stream, other) = UnixStream::pair().unwrap();
+        let numbers = |stream: &UnixStream| {
+            let stream = File::from(stream.as_fd().try_clone_to_owned().unwrap());
+            let metadata = stream.metadata().unwrap();
+            (metadata.dev(), metadata.ino())
+        };
+        let (device, inode) = numbers(&stream);
+        let (other_device, other_inode) = numbers(&other);
+        let is_journal = |value: &str| is_journal(&stream, Some(value.as_ref()));
+
+        assert!(is_journal(&format!("{device}:{inode}")));
+
+        assert!(!is_journal(&format!("{other_device}:{other_inode}")));
+        assert!(!is_journal(&format!("{}:{inode}", device + 1)));
+        for malformed in [
+            String::new(),
+            ":".to_string(),
+            device.to_string(),
+            format!("{device}:"),
+            format!(":{inode}"),
+            format!("{device}:{inode}:"),
+            format!("{device}:{inode} "),
+            format!("{device} {inode}"),
+            "device:inode".to_string(),
+        ] {
+            assert!(!is_journal(&malformed), "took {malformed:?}");
+        }
+        assert!(!super::is_journal(&stream, None));
+    }
 }

@@ -103,14 +103,15 @@ fn environment() -> Vec<Variable> {
         ),
         Variable::new(
             "NO_COLOR",
-            "Set to anything but an empty string, leaves the colors out of ferrometer's log. \
-             A log for the journal has none anyway.",
+            "Set to anything but an empty string, leaves the colors out of ferrometer's log \
+             on a terminal. Anywhere else the log has none anyway.",
         ),
         Variable::new(
             "JOURNAL_STREAM",
-            "Set by systemd for a service whose standard output goes to the journal. While it \
-             is set, ferrometer writes its log for the journal: each line with its priority, \
-             such as `<6>`, and the module, without the time and the colors.",
+            "Set by systemd for a service whose output goes to the journal, to the device and \
+             the inode of that stream. When they are those of its standard output, ferrometer \
+             writes its log for the journal: each line with its priority, such as `<6>`, \
+             without the time and the colors.",
         ),
         Variable::new(
             "STATE_DIRECTORY",

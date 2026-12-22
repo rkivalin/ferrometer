@@ -37,6 +37,7 @@ mod tls;
 #[cfg(feature = "forwarder-otlphttp")]
 mod proto;
 
+use std::io::IsTerminal;
 use std::time::Duration;
 
 use clap::Parser;
@@ -96,16 +97,18 @@ async fn run() -> anyhow::Result<()> {
         _ => "trace",
     };
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter));
-    if journal_log::under_journald() {
-        // stdout goes to the journal — drop our timestamps + colors and let
-        // journald see priorities via the syslog `<N>` prefix.
-        tracing_subscriber::fmt()
-            .with_env_filter(env_filter)
+    let stdout = std::io::stdout();
+    let subscriber = tracing_subscriber::fmt().with_env_filter(env_filter);
+    if journal_log::is_journal(&stdout, std::env::var_os("JOURNAL_STREAM").as_deref()) {
+        subscriber
             .with_ansi(false)
             .event_format(journal_log::JournalFormat)
             .init();
+    } else if stdout.is_terminal() {
+        // The default has colors unless NO_COLOR is set.
+        subscriber.init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        subscriber.with_ansi(false).init();
     }
 
     match cli.command {

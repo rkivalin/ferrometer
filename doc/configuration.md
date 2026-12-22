@@ -627,11 +627,12 @@ ferrometer config-check [--config FILE]
 events are logged, as a level and levels for modules:
 `RUST_LOG=ferrometer=debug` is the same as `-v`, and
 `RUST_LOG=ferrometer=info,ferrometer::collector::prometheus=debug` adds
-the details of the scrapers alone. When systemd sets `JOURNAL_STREAM`, as
-it does for a service whose standard output goes to the journal, ferrometer
-writes its log for the journal ([ferrometer's own
-log](production.md#ferrometers-own-log)). `NO_COLOR`, set to anything but
-an empty string, leaves the colors out of the log.
+the details of the scrapers alone. systemd sets `JOURNAL_STREAM` for a
+service whose output goes to the journal, and when ferrometer's standard
+output is the stream that it names, ferrometer writes its log for the
+journal ([ferrometer's own log](production.md#ferrometers-own-log)). The
+log has colors on a terminal alone, and `NO_COLOR`, set to anything but an
+empty string, leaves them out there too.
 
 The scrapers, the forwarders and the sinks reach their URLs through the
 proxy that `HTTPS_PROXY` names for an `https` URL and `HTTP_PROXY` for an

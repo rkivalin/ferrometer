@@ -31,9 +31,10 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   `cli.rs` has the arguments, `shutdown.rs` turns SIGTERM and SIGINT into
   the request to stop that every task waits for, and `journal_log.rs`
   writes the log in the journal's form, each line with its priority as
-  `<N>`, whenever `JOURNAL_STREAM` is set. There is no library crate: the
-  tests in `tests/` run the binary. `reference.rs` and `reference_data.rs`
-  are built in the tests alone, as [The reference](#the-reference) says.
+  `<N>`, when standard output is the stream that `JOURNAL_STREAM` names.
+  There is no library crate: the tests in `tests/` run the binary.
+  `reference.rs` and `reference_data.rs` are built in the tests alone, as
+  [The reference](#the-reference) says.
 - `config.rs` reads the configuration: its tables as types, with their
   defaults and their checks, durations, sizes, and the placeholders
   `${instance.name}`, `${version}`, which is the build's `crate::VERSION`,
@@ -76,7 +77,8 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   OpenTelemetry, which `build.rs` compiles with `protoc` in a build with
   `forwarder-otlphttp`, and `src/proto/mod.rs` includes what that makes.
 - `tests/shutdown.rs` runs the binary and stops it with SIGTERM and with
-  SIGINT, as below.
+  SIGINT, and `tests/log.rs` runs it with its log going to each kind of
+  stream, as below.
 - `examples/` holds what a package installs beside the binary: the systemd
   unit, `ferrometer.service`, and the configuration, `config.toml`, with
   the settings and their defaults in its comments. A test in `config.rs`
@@ -227,13 +229,21 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
 - The stand-in checks nothing of what it gets. A change to what goes over
   the wire is tried against the receiver itself, such as VictoriaMetrics or
   Loki, run on `127.0.0.1` as well.
-- Where `JOURNAL_STREAM` is set, as in a shell that a systemd service
-  started, the log has the journal's form wherever it goes, with the
-  priority, such as `<6>`, and the module in front of each line.
-  `env -u JOURNAL_STREAM` in front of the command gives the usual form.
-- The tests are beside the code, in a `tests` module of its file, and
-  `tests/shutdown.rs`. None needs a receiver: the shipper is tested against
-  a source and a sink made up in its tests.
+- The log has the journal's form only when standard output is the stream
+  that `JOURNAL_STREAM` names, and the usual form in a shell that merely
+  inherits the variable. A transient service of the user shows what the
+  journal makes of it, until `systemctl --user stop ferrometer-dev`:
+
+  ```sh
+  systemd-run --user --collect --same-dir --unit ferrometer-dev \
+    target/debug/ferrometer run --config target/dev/config.toml -v
+  journalctl _SYSTEMD_USER_UNIT=ferrometer-dev.service -o json |
+    jq -r '[.PRIORITY, .MESSAGE] | @tsv'
+  ```
+
+- The tests are beside the code, in a `tests` module of its file, and in
+  `tests/`. None needs a receiver: the shipper is tested against a source
+  and a sink made up in its tests.
 - Two tests of the journal source read the journal of the host: they
   resume from a cursor of its oldest entry, and of one that has gone from
   it. Where there is no journal to read, such as in a container or in the
@@ -245,6 +255,11 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   SIGINT in a second test, and checks that it exits cleanly and logs
   `received shutdown signal` and `shutdown complete`. It needs
   `collector-unix` and `forwarder-otlphttp`, and is empty without them.
+- `tests/log.rs` runs ferrometer against a receiver of its own on
+  `127.0.0.1` that answers with an error of two lines, with standard output
+  on a socket that `JOURNAL_STREAM` names, on one that it doesn't, on a
+  pipe and on a pseudoterminal, and checks the form of the log and its
+  colors. It needs the same features as `tests/shutdown.rs`.
 - The tests of the reference tie `doc/` to the code as far as
   [The reference](#the-reference) says, and no further. A change to a
   setting, a metric or a message of the log is looked for in the rest of
