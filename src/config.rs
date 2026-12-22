@@ -70,15 +70,17 @@ impl TlsConfig {
         Ok(())
     }
 
-    fn resolve_placeholders(&mut self, instance_name: &str) -> Result<()> {
-        if let Some(p) = self.client_cert_file.take() {
-            self.client_cert_file = Some(expand_path(&p, instance_name)?);
-        }
-        if let Some(p) = self.client_key_file.take() {
-            self.client_key_file = Some(expand_path(&p, instance_name)?);
-        }
-        if let Some(p) = self.ca_cert_file.take() {
-            self.ca_cert_file = Some(expand_path(&p, instance_name)?);
+    /// Puts what `replace` makes of it in place of each setting that takes
+    /// placeholders.
+    fn replace_placeholders(&mut self, ctx: &str, replace: Replace) -> Result<()> {
+        for (setting, path) in [
+            ("client-cert-file", &mut self.client_cert_file),
+            ("client-key-file", &mut self.client_key_file),
+            ("ca-cert-file", &mut self.ca_cert_file),
+        ] {
+            if let Some(path) = path {
+                replace_in_path(ctx, setting, path, replace)?;
+            }
         }
         Ok(())
     }
@@ -167,25 +169,26 @@ impl AuthConfig {
         Ok(())
     }
 
-    /// Resolve `${env:VAR}` etc. in every string-bearing field.
-    fn resolve_placeholders(&mut self, instance_name: &str) -> Result<()> {
-        if let Some(s) = self.username.take() {
-            self.username = Some(expand_placeholders(&s, instance_name)?);
+    /// Puts what `replace` makes of it in place of each setting, all of
+    /// which take placeholders.
+    fn replace_placeholders(&mut self, ctx: &str, replace: Replace) -> Result<()> {
+        for (setting, text) in [
+            ("username", &mut self.username),
+            ("password", &mut self.password),
+            ("bearer-token", &mut self.bearer_token),
+            ("authorization", &mut self.authorization),
+        ] {
+            if let Some(text) = text {
+                replace_in(ctx, setting, text, replace)?;
+            }
         }
-        if let Some(s) = self.password.take() {
-            self.password = Some(expand_placeholders(&s, instance_name)?);
-        }
-        if let Some(p) = self.password_file.take() {
-            self.password_file = Some(expand_path(&p, instance_name)?);
-        }
-        if let Some(s) = self.bearer_token.take() {
-            self.bearer_token = Some(expand_placeholders(&s, instance_name)?);
-        }
-        if let Some(p) = self.bearer_token_file.take() {
-            self.bearer_token_file = Some(expand_path(&p, instance_name)?);
-        }
-        if let Some(s) = self.authorization.take() {
-            self.authorization = Some(expand_placeholders(&s, instance_name)?);
+        for (setting, path) in [
+            ("password-file", &mut self.password_file),
+            ("bearer-token-file", &mut self.bearer_token_file),
+        ] {
+            if let Some(path) = path {
+                replace_in_path(ctx, setting, path, replace)?;
+            }
         }
         Ok(())
     }
@@ -404,7 +407,7 @@ fn default_journald_batch_wait() -> Duration {
 }
 
 fn default_journald_cursor_file() -> PathBuf {
-    // Resolved at load time via expand_placeholders. Under the shipped
+    // Resolved at load time by `Config::load`. Under the shipped
     // systemd unit, StateDirectory=ferrometer causes systemd to set
     // STATE_DIRECTORY=/var/lib/ferrometer for the service.
     PathBuf::from("${env:STATE_DIRECTORY}/journal.cursor")
@@ -1016,70 +1019,79 @@ fn validate_backoff(ctx: &str, initial: Duration, max: Duration) -> Result<()> {
 }
 
 impl Config {
-    /// Load + shape-validate + resolve placeholders. Used by `run`.
+    /// Load + validate + resolve placeholders. Used by `run`.
     pub fn load(path: &Path) -> Result<Self> {
         let mut config = Self::load_unresolved(path)?;
-        config.resolve_placeholders()?;
+        let instance_name = config.instance.name.clone();
+        config.replace_placeholders(&|text| expand_placeholders(text, &instance_name))?;
         Ok(config)
     }
 
-    /// Load + shape-validate only, without resolving placeholders. Used by
-    /// `config-check`: an admin running `ferrometer config-check` from a
-    /// shell does not have the service's `STATE_DIRECTORY` /
-    /// `CREDENTIALS_DIRECTORY` env vars in scope, but the config is still
-    /// well-formed.
+    /// Load + validate only, without resolving placeholders, whose syntax
+    /// and names are checked. Used by `config-check`: an admin running
+    /// `ferrometer config-check` from a shell does not have the service's
+    /// `STATE_DIRECTORY` / `CREDENTIALS_DIRECTORY` env vars in scope, but the
+    /// config is still well-formed.
     pub fn load_unresolved(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| Error::Config(format!("failed to read {}: {e}", path.display())))?;
         Self::parse(&content)
     }
 
-    /// Parse + shape-validate the text of a configuration.
+    /// Parse + validate the text of a configuration, without resolving its
+    /// placeholders.
     fn parse(content: &str) -> Result<Self> {
-        let config: Config = toml::from_str(content)
+        let mut config: Config = toml::from_str(content)
             .map_err(|e| Error::Config(format!("failed to parse config: {e}")))?;
         config.validate()?;
+        config.replace_placeholders(&|text| {
+            check_placeholders(text)?;
+            Ok(text.to_owned())
+        })?;
         Ok(config)
     }
 
-    /// Walk every placeholder-bearing field and substitute. The set of fields
-    /// is listed here explicitly rather than derived reflectively so the
-    /// contract is obvious at the call site.
-    fn resolve_placeholders(&mut self) -> Result<()> {
-        let instance_name = self.instance.name.clone();
-
-        for collector in self.metrics.collectors.values_mut() {
+    /// Puts what `replace` makes of it in place of each setting that takes
+    /// placeholders. The settings are listed here explicitly rather than
+    /// derived reflectively so the contract is obvious at the call site.
+    fn replace_placeholders(&mut self, replace: Replace) -> Result<()> {
+        for (name, collector) in &mut self.metrics.collectors {
+            let ctx = format!("collector {name}");
             match collector {
                 CollectorConfig::Unix(_) => {}
                 CollectorConfig::Prometheus(c) => {
-                    c.auth.resolve_placeholders(&instance_name)?;
-                    c.tls.resolve_placeholders(&instance_name)?;
+                    c.auth.replace_placeholders(&ctx, replace)?;
+                    c.tls.replace_placeholders(&ctx, replace)?;
                 }
             }
         }
 
-        for forwarder in self.metrics.forwarders.values_mut() {
+        for (name, forwarder) in &mut self.metrics.forwarders {
+            let ctx = format!("forwarder {name}");
             match forwarder {
                 ForwarderConfig::Otlphttp(c) => {
-                    c.auth.resolve_placeholders(&instance_name)?;
-                    c.tls.resolve_placeholders(&instance_name)?;
-                    for v in c.resource_attributes.values_mut() {
-                        *v = expand_placeholders(v, &instance_name)?;
+                    c.auth.replace_placeholders(&ctx, replace)?;
+                    c.tls.replace_placeholders(&ctx, replace)?;
+                    for (attribute, value) in &mut c.resource_attributes {
+                        let setting = format!("resource-attributes \"{attribute}\"");
+                        replace_in(&ctx, &setting, value, replace)?;
                     }
                 }
             }
         }
 
-        for shipper in self.logs.shippers.values_mut() {
+        for (name, shipper) in &mut self.logs.shippers {
             match &mut shipper.source {
                 LogSourceConfig::Journald(c) => {
-                    c.cursor_file = expand_path(&c.cursor_file, &instance_name)?;
+                    let ctx = format!("shipper {name} source");
+                    replace_in_path(&ctx, "cursor-file", &mut c.cursor_file, replace)?;
                 }
             }
             match &mut shipper.sink {
                 LogSinkConfig::Loki(c) => {
-                    c.auth.resolve_placeholders(&instance_name)?;
-                    c.tls.resolve_placeholders(&instance_name)?;
+                    let ctx = format!("shipper {name} sink");
+                    c.auth.replace_placeholders(&ctx, replace)?;
+                    c.tls.replace_placeholders(&ctx, replace)?;
                 }
             }
         }
@@ -1245,48 +1257,87 @@ impl Config {
 //   instance.name    — the top-level [instance].name
 //   version          — ferrometer's own version (crate::VERSION)
 //
-// Unknown placeholders and unset env vars are hard errors at load time.
+// Unknown placeholders and unset env vars are hard errors at load time. An
+// error names the setting and the placeholder, but not the whole value, which
+// can be a secret.
 
-pub(crate) fn expand_placeholders(s: &str, instance_name: &str) -> Result<String> {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
+/// Makes the text that takes the place of a setting that takes placeholders.
+type Replace<'a> = &'a dyn Fn(&str) -> std::result::Result<String, String>;
+
+/// Replaces `text`, the value of `setting` in the table that `ctx` names.
+fn replace_in(ctx: &str, setting: &str, text: &mut String, replace: Replace) -> Result<()> {
+    *text = replace(text).map_err(|e| Error::Config(format!("{ctx}: {setting}: {e}")))?;
+    Ok(())
+}
+
+/// Replaces `path`, the value of `setting` in the table that `ctx` names.
+fn replace_in_path(ctx: &str, setting: &str, path: &mut PathBuf, replace: Replace) -> Result<()> {
+    let mut text = path
+        .to_str()
+        .ok_or_else(|| Error::Config(format!("{ctx}: {setting}: the path isn't UTF-8")))?
+        .to_owned();
+    replace_in(ctx, setting, &mut text, replace)?;
+    *path = PathBuf::from(text);
+    Ok(())
+}
+
+enum Placeholder<'a> {
+    InstanceName,
+    Version,
+    Env(&'a str),
+}
+
+impl<'a> Placeholder<'a> {
+    /// The placeholder that is written as `${inner}`.
+    fn parse(inner: &'a str) -> std::result::Result<Self, String> {
+        match inner {
+            "instance.name" => Ok(Self::InstanceName),
+            "version" => Ok(Self::Version),
+            _ => match inner.strip_prefix("env:") {
+                Some(name) if !name.is_empty() => Ok(Self::Env(name)),
+                _ => Err(format!(
+                    "unknown placeholder '${{{inner}}}': it must be ${{instance.name}}, \
+                     ${{version}} or ${{env:VAR}}"
+                )),
+            },
+        }
+    }
+}
+
+/// `text` with what `value_of` gives in place of each of its placeholders.
+fn substitute(
+    text: &str,
+    value_of: impl Fn(Placeholder) -> std::result::Result<String, String>,
+) -> std::result::Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
     while let Some(start) = rest.find("${") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            return Err(Error::Config(format!(
-                "unterminated placeholder in config value '{s}'"
-            )));
-        };
-        let inner = &after[..end];
-        let value = resolve_placeholder(inner, instance_name)
-            .map_err(|e| Error::Config(format!("in config value '{s}': {e}")))?;
-        out.push_str(&value);
+        let end = after
+            .find('}')
+            .ok_or("unterminated placeholder: a '${' must have its '}'")?;
+        out.push_str(&value_of(Placeholder::parse(&after[..end])?)?);
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     Ok(out)
 }
 
-fn resolve_placeholder(inner: &str, instance_name: &str) -> std::result::Result<String, String> {
-    if inner == "instance.name" {
-        Ok(instance_name.to_string())
-    } else if inner == "version" {
-        Ok(crate::VERSION.to_string())
-    } else if let Some(name) = inner.strip_prefix("env:") {
-        std::env::var(name).map_err(|_| {
-            format!("${{env:{name}}} referenced but environment variable '{name}' is not set")
-        })
-    } else {
-        Err(format!("unknown placeholder '${{{inner}}}'"))
-    }
+/// Checks the syntax and the names of the placeholders of `text`, without
+/// looking for the variables of the environment that they name.
+fn check_placeholders(text: &str) -> std::result::Result<(), String> {
+    substitute(text, |_| Ok(String::new())).map(|_| ())
 }
 
-fn expand_path(p: &Path, instance_name: &str) -> Result<PathBuf> {
-    let s = p
-        .to_str()
-        .ok_or_else(|| Error::Config(format!("non-utf8 path in config: {}", p.display())))?;
-    Ok(PathBuf::from(expand_placeholders(s, instance_name)?))
+fn expand_placeholders(text: &str, instance_name: &str) -> std::result::Result<String, String> {
+    substitute(text, |placeholder| match placeholder {
+        Placeholder::InstanceName => Ok(instance_name.to_owned()),
+        Placeholder::Version => Ok(crate::VERSION.to_owned()),
+        Placeholder::Env(name) => std::env::var(name).map_err(|_| {
+            format!("${{env:{name}}} referenced but environment variable '{name}' is not set")
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -1532,6 +1583,88 @@ endpoint = "http://127.0.0.1:3100"
                 );
             }
         }
+    }
+
+    #[test]
+    fn refuses_a_placeholder_that_it_does_not_know_and_one_without_its_end() {
+        let unknown = |inner: &str| {
+            format!(
+                "unknown placeholder '${{{inner}}}': it must be ${{instance.name}}, ${{version}} \
+                 or ${{env:VAR}}"
+            )
+        };
+        let unterminated = "unterminated placeholder: a '${' must have its '}'";
+        let bad = [
+            ("${hostname}", unknown("hostname")),
+            ("a ${version} b ${ENV:X}", unknown("ENV:X")),
+            ("${env:}", unknown("env:")),
+            ("${}", unknown("")),
+            ("${env:DIR/file", unterminated.to_owned()),
+            ("${version}${", unterminated.to_owned()),
+        ];
+        let clients = [
+            ("metrics.collectors.haproxy", "collector haproxy"),
+            ("metrics.forwarders.local", "forwarder local"),
+            ("logs.shippers.journal.sink", "shipper journal sink"),
+        ];
+        // (the setting, the ones that it needs)
+        let settings = [
+            ("username", "password = \"p\""),
+            ("password", "username = \"u\""),
+            ("password-file", "username = \"u\""),
+            ("bearer-token", ""),
+            ("bearer-token-file", ""),
+            ("authorization", ""),
+            ("client-cert-file", ""),
+            ("client-key-file", "client-cert-file = \"c\""),
+            ("ca-cert-file", ""),
+        ];
+        for (value, message) in &bad {
+            for (table, ctx) in clients {
+                for (setting, needs) in settings {
+                    assert_refused(
+                        table,
+                        &format!("{setting} = \"{value}\"\n{needs}"),
+                        &format!("{ctx}: {setting}: {message}"),
+                    );
+                }
+            }
+            assert_refused(
+                "logs.shippers.journal.source",
+                &format!("cursor-file = \"{value}\""),
+                &format!("shipper journal source: cursor-file: {message}"),
+            );
+            assert_refused(
+                "metrics.forwarders.local",
+                &format!("resource-attributes = {{ \"host.name\" = \"{value}\" }}"),
+                &format!("forwarder local: resource-attributes \"host.name\": {message}"),
+            );
+        }
+    }
+
+    /// `config-check` runs in a shell, which lacks the variables of the
+    /// service.
+    #[test]
+    fn leaves_the_variables_of_the_environment_to_a_run() {
+        let text = with(
+            "metrics.forwarders.local",
+            "bearer-token = \"${env:FERROMETER_TEST_UNSET} ${version}\"",
+        );
+        let mut config = Config::parse(&text).unwrap();
+        let ForwarderConfig::Otlphttp(local) = &config.metrics.forwarders["local"];
+        assert_eq!(
+            local.auth.bearer_token.as_deref(),
+            Some("${env:FERROMETER_TEST_UNSET} ${version}")
+        );
+        let err = config
+            .replace_placeholders(&|text| expand_placeholders(text, "myhost"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "config error: forwarder local: bearer-token: ${env:FERROMETER_TEST_UNSET} \
+             referenced but environment variable 'FERROMETER_TEST_UNSET' is not set"
+        );
     }
 
     #[test]

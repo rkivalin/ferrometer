@@ -38,16 +38,16 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
 - `config.rs` reads the configuration: its tables as types, with their
   defaults and their checks, durations, sizes, and the placeholders
   `${instance.name}`, `${version}`, which is the build's `crate::VERSION`,
-  and `${env:VAR}`, which `run` replaces and `config-check` leaves as
-  they are. A key that no type takes is an error: where a type flattens in
-  the settings of authentication and TLS, and serde can't deny unknown
-  fields, its last field, a `DenyUnknownFields`, does. The types derive the
-  JSON Schema of the file too, with schemars: their doc comments are the
-  descriptions of the settings in the reference, and `#[schemars(...)]`
-  says what serde's attributes don't, such as a duration's text. `auth.rs`
-  makes the `Authorization` header from those settings, and `tls.rs` adds
-  the client certificate and the authorities to trust, for every HTTP
-  client.
+  and `${env:VAR}`, which `run` replaces. `config-check` checks their names
+  and leaves them as they are. A key that no type takes is an error: where
+  a type flattens in the settings of authentication and TLS, and serde
+  can't deny unknown fields, its last field, a `DenyUnknownFields`, does.
+  The types derive the JSON Schema of the file too, with schemars: their
+  doc comments are the descriptions of the settings in the reference, and
+  `#[schemars(...)]` says what serde's attributes don't, such as a
+  duration's text. `auth.rs` makes the `Authorization` header from those
+  settings, and `tls.rs` adds the client certificate and the authorities to
+  trust, for every HTTP client.
 - `pipeline.rs` runs each collector of `collector/` every `interval`, for
   no longer than its `max-runtime`, joins the collections that run at the
   same time into one batch, and hands each batch to every forwarder of

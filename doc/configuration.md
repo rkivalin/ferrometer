@@ -17,7 +17,8 @@ them in comments and set to their defaults, and the packages install it as
   path is taken from the directory that ferrometer runs in, which is `/`
   under the systemd unit.
 - `ferrometer config-check` reads the file and checks it as
-  `ferrometer run` does, but leaves its placeholders as they are
+  `ferrometer run` does, but leaves its placeholders as they are and
+  doesn't look for the variables that they name
   ([Placeholders](#placeholders)).
 
 A **duration** is a whole number of seconds, minutes or hours: `"30s"`,
@@ -91,11 +92,11 @@ wherever they are, the values of
 [`cursor-file`](#logsshippersnamesourcecursor-file). Anywhere else, such as
 in an endpoint or a label, `${…}` stays as it is written.
 
-A variable that isn't set, a placeholder that ferrometer doesn't know and
-one without its closing `}` stop `ferrometer run` with an error.
-`ferrometer config-check` doesn't replace placeholders, so that a
-configuration can be checked from a shell that lacks the service's
-environment, and so it doesn't find these errors either.
+A placeholder that ferrometer doesn't know and one without its closing `}`
+are refused, by `ferrometer config-check` too. A variable that isn't set
+stops `ferrometer run` with an error, but `ferrometer config-check` doesn't
+look for it: it doesn't replace placeholders, so that a configuration can be
+checked from a shell that lacks the service's environment.
 
 The systemd unit sets `STATE_DIRECTORY` to `/var/lib/ferrometer`, and
 `CREDENTIALS_DIRECTORY` to the directory of the service's credentials when
