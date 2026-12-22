@@ -11,7 +11,7 @@ version_schema: none
 release: 1
 section: admin
 priority: optional
-maintainer: Roman Kivalin <roman@shl.dev>
+maintainer: Roman Kivalin <roman@kivalin.dev>
 description: Telemetry collector that sends host and Prometheus metrics over OTLP/HTTP and the systemd journal to Loki
 homepage: https://github.com/rkivalin/ferrometer
 license: MIT AND Apache-2.0
@@ -47,7 +47,7 @@ contents:
       mode: 0644
 
 archlinux:
-  packager: Roman Kivalin <roman@shl.dev>
+  packager: Roman Kivalin <roman@kivalin.dev>
 
 overrides:
   deb:
