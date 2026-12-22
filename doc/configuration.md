@@ -620,8 +620,7 @@ ferrometer config-check [--config FILE]
   ([Stopping and restarting](production.md#stopping-and-restarting)).
 - `config-check` checks the configuration and prints what it has, as in
   `Configuration is valid. 1 collector(s), 1 forwarder(s), 0 log shipper(s)
-  configured.`, or prints the error and exits with status 1. `validate` is
-  its older name and still works.
+  configured.`, or prints the error and exits with status 1.
 - `--config FILE`, `-c FILE`: the configuration file. Default:
   `/etc/ferrometer/config.toml`.
 - `--verbose`, `-v`: logs more. `-v` logs ferrometer's events at `debug`,

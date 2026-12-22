@@ -73,8 +73,9 @@ The release after `0.6.0` is the first of the versions `1.N`:
 - **`${version}` has the new form.** In a configuration it gives `1.N`,
   where it gave `0.6.0`: a `service.version` attribute that is set from it
   changes with the upgrade.
-- **`ferrometer validate` is now `ferrometer config-check`.** There is
-  nothing to do: the old name still works.
+- **`ferrometer validate` is now `ferrometer config-check`.** The old name
+  is gone, and fails as an unknown command: write `config-check` where a
+  script or a unit has `validate`.
 - **`node_cpu_core_throttles_total` counts cores.** It has a series for each
   core, with the labels `package` and `core`, where it had one for each CPU,
   with `package` and `cpu`. In a dashboard or a rule that selects or groups
