@@ -88,12 +88,14 @@
                 "backoff-initial": {
                   "$ref": "#/$defs/duration",
                   "default": "1s",
-                  "description": "How long the shipper waits after a request to the sink fails, or a read of the journal fails, before it tries again. The wait doubles with every failure in a row, up to `backoff-max`, and a request that the sink takes ends it. It is refused if it is longer than `backoff-max`."
+                  "description": "How long the shipper waits after a request to the sink fails, or a read of the journal fails, before it tries again. The wait doubles with every failure in a row, up to `backoff-max`, and a request that the sink takes ends it. It has to be at least `\"1s\"`, and is refused if it is longer than `backoff-max`.",
+                  "pattern": "^0*[1-9][0-9]*[smh]$"
                 },
                 "backoff-max": {
                   "$ref": "#/$defs/duration",
                   "default": "5m",
-                  "description": "The longest wait between two attempts that fail."
+                  "description": "The longest wait between two attempts that fail. It has to be at least `\"1s\"`.",
+                  "pattern": "^0*[1-9][0-9]*[smh]$"
                 },
                 "sink": {
                   "description": "Where the shipper sends its entries.",
@@ -181,7 +183,7 @@
                         },
                         "batch-size": {
                           "default": 1000,
-                          "description": "The most entries in a batch. It has to be at least `1`: `0` passes `ferrometer config-check`, but then nothing is shipped.",
+                          "description": "The most entries in a batch. `0` is refused.",
                           "format": "uint",
                           "minimum": 1,
                           "type": "integer"
@@ -189,7 +191,7 @@
                         "batch-wait": {
                           "$ref": "#/$defs/duration",
                           "default": "5s",
-                          "description": "How long a batch waits for more entries after its first one. A batch that reaches `batch-size` or `batch-max-bytes` goes at once."
+                          "description": "How long a batch waits for more entries after its first one. A batch that reaches `batch-size` or `batch-max-bytes` goes at once, and with `\"0s\"`, every batch goes with what the journal has by then."
                         },
                         "cursor-file": {
                           "default": "${env:STATE_DIRECTORY}/journal.cursor",
@@ -331,13 +333,14 @@
                     "interval": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then collects without a pause. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "max-runtime": {
                       "$ref": "#/$defs/duration",
                       "default": "5s",
-                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. The system collector reads files that answer at once, but asking for the size of a network filesystem whose server doesn't answer can wait."
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. The system collector reads files that answer at once, but asking for the size of a network filesystem whose server doesn't answer can wait. It has to be at least `\"1s\"`.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "net-devices": {
                       "default": "^(eth|en|wl|bond)",
@@ -405,13 +408,14 @@
                     "interval": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How often the collector collects. It has to be at least `\"1s\"`: `\"0s\"` passes `ferrometer config-check`, but `ferrometer run` then collects without a pause. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
+                      "description": "How often the collector collects. It has to be at least `\"1s\"`. A collection that is still running when the next one is due delays it, so the collections of one collector never overlap, and the ones that were due meanwhile are skipped.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "max-runtime": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. For a scraper, keep it above `scrape-timeout`: a scrape that `max-runtime` ends gives no `up` sample."
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. It has to be longer than `scrape-timeout`, as a scrape that `max-runtime` ends gives no `up` sample: a configuration where it isn't, also where one of the two is the default, is refused.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "password": {
                       "description": "The password for Basic authentication, written in the configuration, as in `\"${env:METRICS_PASSWORD}\"`. It takes placeholders. It is refused together with `password-file`.",
@@ -424,7 +428,8 @@
                     "scrape-timeout": {
                       "$ref": "#/$defs/duration",
                       "default": "10s",
-                      "description": "How long a scrape may take, from the request to the end of the answer. A scrape that takes longer fails, and `up` is `0` for it."
+                      "description": "How long a scrape may take, from the request to the end of the answer. A scrape that takes longer fails, and `up` is `0` for it. It has to be at least `\"1s\"`, and shorter than `max-runtime`.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "static-labels": {
                       "additionalProperties": {
@@ -486,12 +491,14 @@
                     "backoff-initial": {
                       "$ref": "#/$defs/duration",
                       "default": "1s",
-                      "description": "How long the forwarder waits after a request fails before it sends again. The wait doubles with every failure in a row, up to `backoff-max`, and a request that succeeds ends it. It is refused if it is longer than `backoff-max`."
+                      "description": "How long the forwarder waits after a request fails before it sends again. The wait doubles with every failure in a row, up to `backoff-max`, and a request that succeeds ends it. It has to be at least `\"1s\"`, and is refused if it is longer than `backoff-max`.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "backoff-max": {
                       "$ref": "#/$defs/duration",
                       "default": "5m",
-                      "description": "The longest wait between two requests that fail."
+                      "description": "The longest wait between two requests that fail. It has to be at least `\"1s\"`.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "bearer-token": {
                       "description": "A token that requests carry as `Authorization: Bearer` and the token, written in the configuration. It takes placeholders. It is refused together with `bearer-token-file`.",
@@ -567,7 +574,8 @@
                     "timeout": {
                       "$ref": "#/$defs/duration",
                       "default": "30s",
-                      "description": "How long a request to the receiver may take, from connecting to the end of the answer. A request that takes longer fails and is tried again. At a stop, a forwarder can take this twice."
+                      "description": "How long a request to the receiver may take, from connecting to the end of the answer. A request that takes longer fails and is tried again. At a stop, a forwarder can take this twice. It has to be at least `\"1s\"`.",
+                      "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "type": {
                       "const": "otlphttp",

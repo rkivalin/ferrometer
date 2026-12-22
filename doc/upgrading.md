@@ -75,13 +75,27 @@ The release after `0.6.0` is the first of the versions `1.N`:
   changes with the upgrade.
 - **`ferrometer validate` is now `ferrometer config-check`.** There is
   nothing to do: the old name still works.
+- **More settings are refused.** `ferrometer run` stops at its start with
+  one of these. Run `ferrometer config-check` with the new version before
+  the upgrade: its message names the table and the setting.
+  - A duration of zero, such as `interval = "0s"`, in `interval`,
+    `max-runtime`, `scrape-timeout`, `timeout`, `backoff-initial` and
+    `backoff-max`: write `"1s"` or more, or leave the setting out for its
+    default. `batch-wait = "0s"` still works.
+  - `batch-size = 0`, which shipped nothing: write `1` or more, or leave it
+    out for the default.
+  - A `max-runtime` of a scraper that isn't longer than its
+    `scrape-timeout`, also where one of them is the default, `"15s"` and
+    `"10s"`: raise
+    [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) above
+    `scrape-timeout`, or lower `scrape-timeout`.
 - **The source has no `PKGBUILD` and no `debian` folder any more**, and no
   `CHANGELOG.md`: the notes of a release are in its tag and on its page on
   GitHub. Where `makepkg -si` built the package from a checkout, install
   the package of the release.
 
-A script that downloads releases by name needs the new names. The
-configuration and the unit file stay as they were.
+A script that downloads releases by name needs the new names. The unit file
+stays as it was, and so does a configuration without the settings above.
 
 ### 0.6.0
 

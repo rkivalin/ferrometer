@@ -258,20 +258,21 @@ pub struct ShipperConfig {
     /// How long the shipper waits after a request to the sink fails, or a
     /// read of the journal fails, before it tries again. The wait doubles
     /// with every failure in a row, up to `backoff-max`, and a request that
-    /// the sink takes ends it. It is refused if it is longer than
-    /// `backoff-max`.
+    /// the sink takes ends it. It has to be at least `"1s"`, and
+    /// is refused if it is longer than `backoff-max`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_shipper_backoff_initial"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub backoff_initial: Duration,
-    /// The longest wait between two attempts that fail.
+    /// The longest wait between two attempts that fail. It has to be at least
+    /// `"1s"`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_shipper_backoff_max"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub backoff_max: Duration,
 }
 
@@ -299,8 +300,7 @@ pub enum LogSourceConfig {
     allow(dead_code)
 )]
 pub struct JournaldSourceConfig {
-    /// The most entries in a batch. It has to be at least `1`: `0` passes
-    /// `ferrometer config-check`, but then nothing is shipped.
+    /// The most entries in a batch. `0` is refused.
     #[serde(default = "default_journald_batch_size")]
     #[schemars(range(min = 1))]
     pub batch_size: usize,
@@ -316,7 +316,8 @@ pub struct JournaldSourceConfig {
     #[schemars(with = "SizeText")]
     pub batch_max_bytes: usize,
     /// How long a batch waits for more entries after its first one. A batch
-    /// that reaches `batch-size` or `batch-max-bytes` goes at once.
+    /// that reaches `batch-size` or `batch-max-bytes` goes at once, and with
+    /// `"0s"`, every batch goes with what the journal has by then.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_journald_batch_wait"
@@ -523,11 +524,10 @@ pub struct PrometheusCollectorConfig {
     /// empty URL is refused.
     #[schemars(length(min = 1))]
     pub url: String,
-    /// How often the collector collects. It has to be at least `"1s"`:
-    /// `"0s"` passes `ferrometer config-check`, but `ferrometer run` then
-    /// collects without a pause. A collection that is still running when the
-    /// next one is due delays it, so the collections of one collector never
-    /// overlap, and the ones that were due meanwhile are skipped.
+    /// How often the collector collects. It has to be at least `"1s"`.
+    /// A collection that is still running when the next one is due delays it,
+    /// so the collections of one collector never overlap, and the ones that
+    /// were due meanwhile are skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
@@ -535,23 +535,25 @@ pub struct PrometheusCollectorConfig {
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub interval: Duration,
     /// How long a scrape may take, from the request to the end of the
-    /// answer. A scrape that takes longer fails, and `up` is `0` for it.
+    /// answer. A scrape that takes longer fails, and `up` is `0` for it. It
+    /// has to be at least `"1s"`, and shorter than `max-runtime`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_prometheus_scrape_timeout"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub scrape_timeout: Duration,
     /// How long a collection may take. A collection that takes longer is
     /// ended and gives no metrics, and ferrometer logs `collector exceeded
-    /// max_runtime, aborted` at `warn`. For a scraper, keep it above
-    /// `scrape-timeout`: a scrape that `max-runtime` ends gives no `up`
-    /// sample.
+    /// max_runtime, aborted` at `warn`. It has to be longer than
+    /// `scrape-timeout`, as a scrape that `max-runtime` ends gives no `up`
+    /// sample: a configuration where it isn't, also where one of the two is
+    /// the default, is refused.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_prometheus_max_runtime"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub max_runtime: Duration,
     #[serde(flatten)]
     pub auth: AuthConfig,
@@ -582,11 +584,10 @@ fn default_prometheus_max_runtime() -> Duration {
 #[schemars(inline)]
 #[cfg_attr(not(feature = "collector-unix"), allow(dead_code))]
 pub struct UnixCollectorConfig {
-    /// How often the collector collects. It has to be at least `"1s"`:
-    /// `"0s"` passes `ferrometer config-check`, but `ferrometer run` then
-    /// collects without a pause. A collection that is still running when the
-    /// next one is due delays it, so the collections of one collector never
-    /// overlap, and the ones that were due meanwhile are skipped.
+    /// How often the collector collects. It has to be at least `"1s"`.
+    /// A collection that is still running when the next one is due delays it,
+    /// so the collections of one collector never overlap, and the ones that
+    /// were due meanwhile are skipped.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_interval"
@@ -597,12 +598,12 @@ pub struct UnixCollectorConfig {
     /// ended and gives no metrics, and ferrometer logs `collector exceeded
     /// max_runtime, aborted` at `warn`. The system collector reads files
     /// that answer at once, but asking for the size of a network filesystem
-    /// whose server doesn't answer can wait.
+    /// whose server doesn't answer can wait. It has to be at least `"1s"`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_unix_max_runtime"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub max_runtime: Duration,
     /// The block devices that the `disk` sub-collector reports, as a regular
     /// expression over their names in `/proc/diskstats`. The default takes
@@ -700,9 +701,10 @@ pub struct OtlphttpForwarderConfig {
     pub compression: Compression,
     /// How long a request to the receiver may take, from connecting to the
     /// end of the answer. A request that takes longer fails and is tried
-    /// again. At a stop, a forwarder can take this twice.
+    /// again. At a stop, a forwarder can take this twice. It has to be at
+    /// least `"1s"`.
     #[serde(deserialize_with = "deserialize_duration", default = "default_timeout")]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub timeout: Duration,
     /// How many metrics the forwarder holds while they wait to be sent.
     /// Past it, the oldest batches are dropped, without a log line. Each
@@ -718,20 +720,21 @@ pub struct OtlphttpForwarderConfig {
     pub request_max_metrics: usize,
     /// How long the forwarder waits after a request fails before it sends
     /// again. The wait doubles with every failure in a row, up to
-    /// `backoff-max`, and a request that succeeds ends it. It is refused if
-    /// it is longer than `backoff-max`.
+    /// `backoff-max`, and a request that succeeds ends it. It has to be at
+    /// least `"1s"`, and is refused if it is longer than `backoff-max`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_backoff_initial"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub backoff_initial: Duration,
-    /// The longest wait between two requests that fail.
+    /// The longest wait between two requests that fail. It has to be at least
+    /// `"1s"`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_backoff_max"
     )]
-    #[schemars(with = "DurationText")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub backoff_max: Duration,
     /// The attributes of the OTLP resource, which every request carries for
     /// all its metrics, as a table of names and values, such as
@@ -888,7 +891,6 @@ fn sub_collector_names(schema: &mut Schema) {
 
 /// `seconds` as the file spells a duration, in the largest unit that it is
 /// a whole number of: `"15s"`, `"5m"`, `"1h"`.
-#[cfg(test)]
 pub fn spelled_duration(seconds: u64) -> String {
     match seconds {
         0 => "0s".to_owned(),
@@ -991,6 +993,28 @@ fn parse_byte_size(s: &str) -> std::result::Result<usize, String> {
 
 // Config loading and validation
 
+/// Refuses a duration of zero for `setting` of the table that `ctx` names.
+fn not_zero(ctx: &str, setting: &str, value: Duration) -> Result<()> {
+    if value.is_zero() {
+        return Err(Error::Config(format!(
+            "{ctx}: {setting} must be at least 1s"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a backoff of zero, and one that starts above its longest wait.
+fn validate_backoff(ctx: &str, initial: Duration, max: Duration) -> Result<()> {
+    not_zero(ctx, "backoff-initial", initial)?;
+    not_zero(ctx, "backoff-max", max)?;
+    if initial > max {
+        return Err(Error::Config(format!(
+            "{ctx}: backoff-initial must not exceed backoff-max"
+        )));
+    }
+    Ok(())
+}
+
 impl Config {
     /// Load + shape-validate + resolve placeholders. Used by `run`.
     pub fn load(path: &Path) -> Result<Self> {
@@ -1007,7 +1031,12 @@ impl Config {
     pub fn load_unresolved(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| Error::Config(format!("failed to read {}: {e}", path.display())))?;
-        let config: Config = toml::from_str(&content)
+        Self::parse(&content)
+    }
+
+    /// Parse + shape-validate the text of a configuration.
+    fn parse(content: &str) -> Result<Self> {
+        let config: Config = toml::from_str(content)
             .map_err(|e| Error::Config(format!("failed to parse config: {e}")))?;
         config.validate()?;
         Ok(config)
@@ -1093,10 +1122,19 @@ impl Config {
         }
 
         for (name, shipper) in &self.logs.shippers {
-            if shipper.backoff_initial > shipper.backoff_max {
-                return Err(Error::Config(format!(
-                    "shipper {name}: backoff-initial must not exceed backoff-max"
-                )));
+            validate_backoff(
+                &format!("shipper {name}"),
+                shipper.backoff_initial,
+                shipper.backoff_max,
+            )?;
+            match &shipper.source {
+                LogSourceConfig::Journald(c) => {
+                    if c.batch_size == 0 {
+                        return Err(Error::Config(format!(
+                            "shipper {name} source: batch-size must be greater than 0"
+                        )));
+                    }
+                }
             }
             match &shipper.sink {
                 LogSinkConfig::Loki(c) => {
@@ -1110,6 +1148,10 @@ impl Config {
     }
 
     fn validate_unix_collector(&self, name: &str, config: &UnixCollectorConfig) -> Result<()> {
+        let ctx = format!("collector {name}");
+        not_zero(&ctx, "interval", config.interval)?;
+        not_zero(&ctx, "max-runtime", config.max_runtime)?;
+
         #[cfg(feature = "collector-unix")]
         {
             regex::Regex::new(&config.disk_devices).map_err(|e| {
@@ -1132,8 +1174,6 @@ impl Config {
                 Error::Config(format!("collector {name}: invalid hwmon-chips regex: {e}"))
             })?;
         }
-        #[cfg(not(feature = "collector-unix"))]
-        let _ = config;
 
         for c in &config.collectors {
             if !SUB_COLLECTORS.contains(&c.as_str()) {
@@ -1155,8 +1195,18 @@ impl Config {
                 "collector {name}: url must not be empty"
             )));
         }
-        config.auth.validate(&format!("collector {name}"))?;
-        config.tls.validate(&format!("collector {name}"))?;
+        let ctx = format!("collector {name}");
+        not_zero(&ctx, "interval", config.interval)?;
+        not_zero(&ctx, "scrape-timeout", config.scrape_timeout)?;
+        if config.max_runtime <= config.scrape_timeout {
+            return Err(Error::Config(format!(
+                "{ctx}: max-runtime, {}, must be longer than scrape-timeout, {}",
+                spelled_duration(config.max_runtime.as_secs()),
+                spelled_duration(config.scrape_timeout.as_secs()),
+            )));
+        }
+        config.auth.validate(&ctx)?;
+        config.tls.validate(&ctx)?;
         Ok(())
     }
 
@@ -1182,12 +1232,9 @@ impl Config {
                 "forwarder {name}: request-max-metrics must be greater than 0"
             )));
         }
-        if config.backoff_initial > config.backoff_max {
-            return Err(Error::Config(format!(
-                "forwarder {name}: backoff-initial must not exceed backoff-max"
-            )));
-        }
-        Ok(())
+        let ctx = format!("forwarder {name}");
+        not_zero(&ctx, "timeout", config.timeout)?;
+        validate_backoff(&ctx, config.backoff_initial, config.backoff_max)
     }
 }
 
@@ -1386,9 +1433,161 @@ client-key-file = "/etc/ferrometer/client.key"
         }
     }
 
-    /// The packages install it as the default config.
+    /// A table of each kind, with the settings that it needs alone.
+    const LEAST: &str = r#"
+[instance]
+name = "myhost"
+
+[metrics.collectors.system]
+type = "unix"
+
+[metrics.collectors.haproxy]
+type = "prometheus"
+url = "http://127.0.0.1:8405/metrics"
+
+[metrics.forwarders.local]
+type = "otlphttp"
+endpoint = "http://127.0.0.1:4318"
+
+[logs.shippers.journal]
+
+[logs.shippers.journal.source]
+type = "journald"
+
+[logs.shippers.journal.sink]
+type = "loki"
+endpoint = "http://127.0.0.1:3100"
+"#;
+
+    /// `LEAST` with `settings` under the heading of `table`.
+    fn with(table: &str, settings: &str) -> String {
+        let heading = format!("[{table}]\n");
+        assert!(LEAST.contains(&heading), "{heading}");
+        LEAST.replacen(&heading, &format!("{heading}{settings}\n"), 1)
+    }
+
+    /// Asserts that a configuration with `settings` in `table` is refused
+    /// with `message`.
+    fn assert_refused(table: &str, settings: &str, message: &str) {
+        match Config::parse(&with(table, settings)) {
+            Ok(_) => panic!("[{table}] takes {settings}"),
+            Err(err) => assert_eq!(err.to_string(), format!("config error: {message}")),
+        }
+    }
+
+    fn assert_taken(table: &str, settings: &str) {
+        if let Err(err) = Config::parse(&with(table, settings)) {
+            panic!("[{table}] refuses {settings}: {err}");
+        }
+    }
+
     #[test]
-    fn example_config_has_no_unknown_keys() {
-        toml::from_str::<Config>(include_str!("../examples/config.toml")).unwrap();
+    fn takes_the_defaults() {
+        Config::parse(LEAST).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_duration_of_zero_where_it_has_no_meaning() {
+        let tables = [
+            (
+                "metrics.collectors.system",
+                "collector system",
+                &["interval", "max-runtime"][..],
+            ),
+            (
+                "metrics.collectors.haproxy",
+                "collector haproxy",
+                &["interval", "scrape-timeout"],
+            ),
+            (
+                "metrics.forwarders.local",
+                "forwarder local",
+                &["timeout", "backoff-initial", "backoff-max"],
+            ),
+            (
+                "logs.shippers.journal",
+                "shipper journal",
+                &["backoff-initial", "backoff-max"],
+            ),
+        ];
+        for (table, ctx, settings) in tables {
+            for setting in settings {
+                for zero in ["0s", "0m", "00h"] {
+                    assert_refused(
+                        table,
+                        &format!("{setting} = \"{zero}\""),
+                        &format!("{ctx}: {setting} must be at least 1s"),
+                    );
+                }
+                assert_taken(
+                    table,
+                    &format!(
+                        "{setting} = \"{}\"",
+                        if *setting == "backoff-max" {
+                            "1m"
+                        } else {
+                            "1s"
+                        }
+                    ),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_a_batch_of_no_entries_and_takes_the_zeros_with_a_meaning() {
+        let source = "logs.shippers.journal.source";
+        assert_refused(
+            source,
+            "batch-size = 0",
+            "shipper journal source: batch-size must be greater than 0",
+        );
+        for settings in [
+            "batch-size = 1",
+            "batch-max-bytes = 0",
+            "batch-wait = \"0s\"",
+        ] {
+            assert_taken(source, settings);
+        }
+    }
+
+    #[test]
+    fn refuses_a_max_runtime_that_ends_a_scrape_before_its_timeout() {
+        let table = "metrics.collectors.haproxy";
+        let refused = |settings, max_runtime, scrape_timeout| {
+            assert_refused(
+                table,
+                settings,
+                &format!(
+                    "collector haproxy: max-runtime, {max_runtime}, must be longer than \
+                     scrape-timeout, {scrape_timeout}"
+                ),
+            );
+        };
+        refused(
+            "scrape-timeout = \"30s\"\nmax-runtime = \"20s\"",
+            "20s",
+            "30s",
+        );
+        refused("scrape-timeout = \"5s\"\nmax-runtime = \"5s\"", "5s", "5s");
+        refused("max-runtime = \"5s\"", "5s", "10s");
+        refused("max-runtime = \"0s\"", "0s", "10s");
+        refused("scrape-timeout = \"1m\"", "15s", "1m");
+        assert_taken(table, "scrape-timeout = \"1m\"\nmax-runtime = \"61s\"");
+    }
+
+    /// The packages install it as the default config. It leaves out the
+    /// forwarder, which is for the operator to fill in.
+    #[test]
+    fn takes_the_example_once_it_has_a_forwarder() {
+        let example = include_str!("../examples/config.toml");
+        let err = Config::parse(example).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "config error: at least one forwarder must be configured"
+        );
+        let forwarder = "[metrics.forwarders.local]\ntype = \"otlphttp\"\n\
+                         endpoint = \"http://127.0.0.1:4318\"\n";
+        Config::parse(&format!("{example}\n{forwarder}")).unwrap();
     }
 }

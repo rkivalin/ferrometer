@@ -23,7 +23,8 @@ them in comments and set to their defaults, and the packages install it as
 A **duration** is a whole number of seconds, minutes or hours: `"30s"`,
 `"5m"`, `"1h"`. Other units, fractions and combinations, such as `"1d"`,
 `"500ms"`, `"1.5h"` or `"1h30m"`, are refused, and so is a number without
-quotes.
+quotes. A duration of zero, such as `"0s"`, is refused too, except for
+[`batch-wait`](#logsshippersnamesourcebatch-wait).
 
 A **size** is a whole number of bytes, or a string with a unit: `K` or
 `kB`, `M` or `MB`, `G` or `GB` for powers of 1000, and `KiB`, `MiB` or `GiB`
@@ -134,8 +135,7 @@ passes `ferrometer config-check`, and stops `ferrometer run` at its start
 ### `metrics.collectors.<name>.interval`
 
 How often the collector collects, as a duration. Default: `"15s"`. It has
-to be at least `"1s"`: `"0s"` passes `ferrometer config-check`, but
-`ferrometer run` then collects without a pause.
+to be at least `"1s"`.
 
 A collection that is still running when the next one is due delays it, so
 the collections of one collector never overlap, and the ones that were due
@@ -146,13 +146,15 @@ meanwhile are skipped.
 How long a collection may take, as a duration. Default: `"5s"` with
 `type = "unix"`, and `"15s"` with `type = "prometheus"`. A collection that
 takes longer is ended and gives no metrics, and ferrometer logs `collector
-exceeded max_runtime, aborted` at `warn`.
+exceeded max_runtime, aborted` at `warn`. It has to be at least `"1s"`.
 
 The system collector reads files that answer at once, but asking for the
 size of a network filesystem whose server doesn't answer can wait. For a
-scraper, keep it above
-[`scrape-timeout`](#metricscollectorsnamescrape-timeout): a scrape that
-`max-runtime` ends gives no `up` sample.
+scraper, it has to be longer than
+[`scrape-timeout`](#metricscollectorsnamescrape-timeout), as a scrape that
+`max-runtime` ends gives no `up` sample. A configuration where it isn't is
+refused, also where one of the two is the default: a `scrape-timeout` of
+`"15s"` or more needs a `max-runtime` of its own.
 
 ### `metrics.collectors.<name>.static-labels`
 
@@ -232,7 +234,8 @@ URL is refused.
 
 How long a scrape may take, from the request to the end of the answer, as a
 duration. Default: `"10s"`. A scrape that takes longer fails, and `up` is
-`0` for it.
+`0` for it. It has to be at least `"1s"`, and shorter than
+[`max-runtime`](#metricscollectorsnamemax-runtime).
 
 ### `metrics.collectors.<name>.username`
 
@@ -379,7 +382,8 @@ How the body of a request is compressed: `"gzip"` or `"none"`. Default:
 How long a request to the receiver may take, from connecting to the end of
 the answer, as a duration. Default: `"30s"`. A request that takes longer
 fails and is tried again. At a stop, a forwarder can take this twice
-([Stopping and restarting](production.md#stopping-and-restarting)).
+([Stopping and restarting](production.md#stopping-and-restarting)). It has
+to be at least `"1s"`.
 
 ### `metrics.forwarders.<name>.buffer-max-metrics`
 
@@ -400,13 +404,13 @@ own.
 How long the forwarder waits after a request fails before it sends again,
 as a duration. Default: `"1s"`. The wait doubles with every failure in a
 row, up to [`backoff-max`](#metricsforwardersnamebackoff-max), and a
-request that succeeds ends it. It is refused if it is longer than
-`backoff-max`.
+request that succeeds ends it. It has to be at least `"1s"`, and is refused
+if it is longer than `backoff-max`.
 
 ### `metrics.forwarders.<name>.backoff-max`
 
 The longest wait between two requests that fail, as a duration. Default:
-`"5m"`.
+`"5m"`. It has to be at least `"1s"`.
 
 ### `metrics.forwarders.<name>.resource-attributes`
 
@@ -440,12 +444,13 @@ How long the shipper waits after a request to the sink fails, or a read of
 the journal fails, before it tries again, as a duration. Default: `"1s"`.
 The wait doubles with every failure in a row, up to
 [`backoff-max`](#logsshippersnamebackoff-max), and a request that the sink
-takes ends it. It is refused if it is longer than `backoff-max`.
+takes ends it. It has to be at least `"1s"`, and is refused if it is longer
+than `backoff-max`.
 
 ### `logs.shippers.<name>.backoff-max`
 
 The longest wait between two attempts that fail, as a duration. Default:
-`"5m"`.
+`"5m"`. It has to be at least `"1s"`.
 
 ## `[logs.shippers.<name>.source]`
 
@@ -459,9 +464,8 @@ below are its own.
 
 ### `logs.shippers.<name>.source.batch-size`
 
-The most entries in a batch, as a whole number. Default: `1000`. It has to
-be at least `1`: `0` passes `ferrometer config-check`, but then nothing is
-shipped ([Batches](logs.md#batches)).
+The most entries in a batch, as a whole number above 0. Default: `1000`
+([Batches](logs.md#batches)).
 
 ### `logs.shippers.<name>.source.batch-max-bytes`
 
@@ -475,7 +479,8 @@ metadata of each entry, and comes out a little above that of the request.
 
 How long a batch waits for more entries after its first one, as a duration.
 Default: `"5s"`. A batch that reaches `batch-size` or `batch-max-bytes`
-goes at once.
+goes at once, and with `"0s"`, every batch goes with what the journal has by
+then.
 
 ### `logs.shippers.<name>.source.cursor-file`
 
