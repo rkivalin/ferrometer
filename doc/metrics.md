@@ -300,9 +300,20 @@ What it gets goes on as follows:
 
 - Counters stay counters and gauges stay gauges. A sample without a type
   goes on as a counter.
-- Histograms and summaries don't fit ferrometer's counters and gauges:
-  their buckets and quantiles are dropped, and their `_sum` and `_count`
-  go on as counters.
+- A histogram goes on as counters: `<name>_bucket` for each of its buckets,
+  with the bucket's upper bound in the label `le`, `<name>_sum` and
+  `<name>_count`.
+- A summary goes on as a gauge `<name>` for each of its quantiles, with the
+  quantile in the label `quantile`, and as the counters `<name>_sum` and
+  `<name>_count`.
+- The `le` of a histogram and the `quantile` of a summary that the endpoint
+  declares as such, in a `# TYPE` line, are written as plain decimal
+  numbers, in the shortest form and without an exponent: `le="1.0"` goes on
+  as `le="1"`, and `le="1e+06"` as `le="1000000"`. The last bucket of a
+  histogram has `le="+Inf"`. A query that matches `le` has to name it in
+  this form, as in `demo_seconds_bucket{le="1"}`. A bucket or a quantile
+  that comes without that declaration is a sample like any other, and keeps
+  its label as the endpoint writes it.
 - A sample goes on only if its name consists of ASCII letters, digits and
   underscores and doesn't start with a digit. One whose name has a colon, as
   the recording rules of Prometheus name them, is left out, and so is one
@@ -321,7 +332,7 @@ Every scrape also gives three series, as Prometheus does for its targets:
 | ------ | ---- |
 | `up` | `1` if the scrape worked, `0` if it didn't |
 | `scrape_duration_seconds` | how long the scrape took |
-| `scrape_samples_scraped` | the samples that the endpoint gave, a histogram or a summary counting as one |
+| `scrape_samples_scraped` | the samples that ferrometer took from the endpoint, each bucket of a histogram and each quantile of a summary counting as one |
 
 They have the collector's static labels, and `scraper`, the name of its
 table. A scrape fails when the endpoint can't be reached, answers with a

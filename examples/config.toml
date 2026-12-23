@@ -70,10 +70,12 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 
 # Prometheus scraper — pulls a text-exposition /metrics endpoint on an
 # interval. Counters and gauges are forwarded as they are, and samples without
-# a type as counters. Of a histogram or a summary, `_sum` and `_count` are
-# forwarded as counters, and the buckets and quantiles are dropped with a
-# debug log. Every tick also emits `up` (1/0), `scrape_duration_seconds` and
-# `scrape_samples_scraped` with the static labels plus scraper="<name>".
+# a type as counters. A histogram is forwarded as counters, `<name>_bucket`
+# with the label `le` for each bucket, `<name>_sum` and `<name>_count`, and a
+# summary as a gauge with the label `quantile` for each quantile, and its
+# `_sum` and `_count` as counters. Every tick also emits `up` (1/0),
+# `scrape_duration_seconds` and `scrape_samples_scraped` with the static
+# labels plus scraper="<name>".
 # Scrape failures emit up=0 and no target samples for that tick (no stale
 # last-seen emission); they are logged on transitions only (warn on down, info
 # on recovery).

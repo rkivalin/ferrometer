@@ -265,8 +265,8 @@ families! {
     SCRAPE_DURATION_SECONDS: Gauge "scrape_duration_seconds" ["scraper"]
         "How long the last scrape of the endpoint took, in seconds.",
     SCRAPE_SAMPLES_SCRAPED: Gauge "scrape_samples_scraped" ["scraper"]
-        "The samples that the endpoint gave in the last scrape, a histogram or a summary \
-         counting as one.",
+        "The samples that ferrometer took from the endpoint in the last scrape, each bucket \
+         of a histogram and each quantile of a summary counting as one.",
 }
 
 families! {

@@ -106,8 +106,8 @@ impl Collector for PrometheusScraper {
         let outcome = self.scrape_and_parse().await;
         let duration = started.elapsed();
 
-        let (mut metrics, samples) = match outcome {
-            Ok((m, samples)) => {
+        let mut metrics = match outcome {
+            Ok(m) => {
                 if self.last_up == Some(false) {
                     tracing::info!(
                         scraper = self.name,
@@ -118,7 +118,7 @@ impl Collector for PrometheusScraper {
                 }
                 self.last_up = Some(true);
                 self.failed_ticks = 0;
-                (m, samples)
+                m
             }
             Err(e) => {
                 self.failed_ticks += 1;
@@ -139,9 +139,10 @@ impl Collector for PrometheusScraper {
                     );
                 }
                 self.last_up = Some(false);
-                (Vec::new(), 0)
+                Vec::new()
             }
         };
+        let samples = metrics.len();
 
         let up = self.last_up == Some(true);
         let labels = &self.health_labels;
@@ -157,70 +158,77 @@ impl Collector for PrometheusScraper {
 }
 
 impl PrometheusScraper {
-    async fn scrape_and_parse(&mut self) -> Result<(Vec<Metric>, usize)> {
+    async fn scrape_and_parse(&mut self) -> Result<Vec<Metric>> {
         let body = self.scrape().await?;
         self.parse(&body)
     }
 
-    /// The metrics of `body`, a scrape in the Prometheus text format, and
-    /// the number of its samples, for `scrape_samples_scraped`, which counts
-    /// a histogram or a summary as one. A sample whose name isn't plain, as
-    /// `is_plain_name` says, is in neither.
-    fn parse(&mut self, body: &str) -> Result<(Vec<Metric>, usize)> {
+    /// The metrics of `body`, a scrape in the Prometheus text format: one for
+    /// each sample, each bucket of a histogram and each quantile of a summary
+    /// among them, but none for a sample whose name isn't plain, as
+    /// `is_plain_name` says.
+    fn parse(&mut self, body: &str) -> Result<Vec<Metric>> {
         let lines = body.lines().map(|l| Ok(l.to_string()));
-        let mut scrape = Scrape::parse(lines)
+        let scrape = Scrape::parse(lines)
             .map_err(|e| Error::Collector(format!("parse scrape {}: {e}", self.url)))?;
 
-        scrape
-            .samples
-            .retain(|sample| is_plain_name(&sample.metric));
-
-        let samples = scrape.samples.len();
-        let mut metrics = Vec::with_capacity(samples + 3);
+        let mut metrics = Vec::with_capacity(scrape.samples.len() + 3);
         for sample in scrape.samples {
-            if let Some(m) = self.sample_to_metric(sample) {
-                metrics.push(m);
+            if is_plain_name(&sample.metric) {
+                self.push_metrics(sample, &mut metrics);
             }
         }
-        Ok((metrics, samples))
+        Ok(metrics)
     }
 
-    fn sample_to_metric(&mut self, sample: Sample) -> Option<Metric> {
-        let (value, metric_type) = match sample.value {
-            Value::Counter(v) => (v, MetricType::Counter),
-            Value::Gauge(v) => (v, MetricType::Gauge),
-            Value::Untyped(v) => (v, MetricType::Counter),
-            // The buckets of a histogram and the quantiles of a summary
-            // don't fit ferrometer's Gauge/Counter model cleanly. Each such
-            // sample is dropped with a debug log at every scrape. The parser
-            // gives their `_sum` and `_count` as untyped samples.
-            Value::Histogram(_) | Value::Summary(_) => {
-                tracing::debug!(
-                    scraper = self.name,
-                    metric = sample.metric,
-                    "dropping unsupported histogram/summary sample"
-                );
-                return None;
-            }
-        };
-
-        let mut labels = Labels::new();
-        for (k, v) in sample.labels.iter() {
-            labels.insert(k.to_string(), v.to_string());
-        }
-        let interned = self.cache.intern(labels);
-
+    /// Adds the metrics of `sample` to `metrics`: a counter `<name>_bucket`
+    /// with the label `le` for each bucket of a histogram, a gauge with the
+    /// label `quantile` for each quantile of a summary, and one metric for
+    /// any other sample.
+    fn push_metrics(&mut self, sample: Sample, metrics: &mut Vec<Metric>) {
         let timestamp = i64::try_from(sample.timestamp.as_nanosecond())
             .map(|ns| std::time::UNIX_EPOCH + Duration::from_nanos(ns.max(0) as u64))
             .unwrap_or_else(|_| std::time::SystemTime::now());
 
-        Some(Metric {
-            name: crate::signal::intern_name(&sample.metric),
-            labels: interned,
-            value,
-            timestamp,
-            metric_type,
-        })
+        let name = sample.metric;
+        let labels: Labels = sample
+            .labels
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let with = |label: &str, bound: f64| {
+            let mut labels = labels.clone();
+            labels.insert(label.to_string(), bound_text(bound));
+            labels
+        };
+
+        let mut push = |name: &str, labels: Labels, value: f64, metric_type: MetricType| {
+            metrics.push(Metric {
+                name: crate::signal::intern_name(name),
+                labels: self.cache.intern(labels),
+                value,
+                timestamp,
+                metric_type,
+            });
+        };
+
+        match sample.value {
+            Value::Counter(v) | Value::Untyped(v) => push(&name, labels, v, MetricType::Counter),
+            Value::Gauge(v) => push(&name, labels, v, MetricType::Gauge),
+            Value::Histogram(buckets) => {
+                let name = format!("{name}_bucket");
+                for bucket in buckets {
+                    let labels = with("le", bucket.less_than);
+                    push(&name, labels, bucket.count, MetricType::Counter);
+                }
+            }
+            Value::Summary(quantiles) => {
+                for quantile in quantiles {
+                    let labels = with("quantile", quantile.quantile);
+                    push(&name, labels, quantile.count, MetricType::Gauge);
+                }
+            }
+        }
     }
 }
 
@@ -233,8 +241,20 @@ fn is_plain_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// `bound` as the value of the label `le` or `quantile`: `+Inf`, `-Inf`,
+/// `NaN`, or the shortest decimal that reads back as the same number, without
+/// an exponent.
+fn bound_text(bound: f64) -> String {
+    if bound.is_infinite() {
+        let text = if bound > 0.0 { "+Inf" } else { "-Inf" };
+        return text.to_string();
+    }
+    bound.to_string()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -248,8 +268,7 @@ mod tests {
         PrometheusScraper::new("demo", &config).await.unwrap()
     }
 
-    /// The metrics of `body`, and the number of its samples.
-    async fn parse(body: &str) -> (Vec<Metric>, usize) {
+    async fn parse(body: &str) -> Vec<Metric> {
         let mut scraper = scraper("http://127.0.0.1/metrics").await;
         scraper.parse(body).unwrap()
     }
@@ -295,8 +314,8 @@ mod tests {
             (r"one\ntwo", "one\ntwo"),
         ] {
             let body = format!("demo{{first=\"1\",value=\"{written}\",last=\"2\"}} 3\n");
-            let (metrics, samples) = parse(&body).await;
-            assert_eq!(samples, 1, "samples of {body}");
+            let metrics = parse(&body).await;
+            assert_eq!(metrics.len(), 1, "samples of {body}");
             let labels = [("first", "1"), ("last", "2"), ("value", meant)]
                 .map(|(name, value)| (name.to_string(), value.to_string()));
             assert_eq!(*metrics[0].labels, Labels::from(labels), "labels of {body}");
@@ -311,19 +330,18 @@ mod tests {
             r#"{"5xx"} 1"#,
             r#"{""} 1"#,
         ] {
-            let (metrics, samples) = parse(&format!("{sample}\n_demo_2xx 2\n")).await;
+            let metrics = parse(&format!("{sample}\n_demo_2xx 2\n")).await;
             assert_eq!(
                 series(&metrics),
                 ["_demo_2xx{} Counter 2"],
                 "beside {sample}"
             );
-            assert_eq!(samples, 1, "samples beside {sample}");
         }
     }
 
     #[tokio::test]
     async fn gives_a_sample_the_type_of_its_metric() {
-        let (metrics, samples) = parse(
+        let metrics = parse(
             "# TYPE demo_requests_total counter\n\
              demo_requests_total 1\n\
              # TYPE demo_connections gauge\n\
@@ -342,13 +360,12 @@ mod tests {
                 "demo_without_type{} Counter 4",
             ]
         );
-        assert_eq!(samples, 4);
     }
 
     #[tokio::test]
     async fn keeps_the_time_of_a_sample_or_gives_it_that_of_the_scrape() {
         let before = SystemTime::now();
-        let (metrics, _) = parse("demo_timed 1 1700000000123\ndemo 2\n").await;
+        let metrics = parse("demo_timed 1 1700000000123\ndemo 2\n").await;
         let after = SystemTime::now();
         let time = |name: &str| {
             let metric = metrics.iter().find(|m| &*m.name == name);
@@ -359,5 +376,157 @@ mod tests {
             UNIX_EPOCH + Duration::from_millis(1_700_000_000_123)
         );
         assert!((before..=after).contains(&time("demo")));
+    }
+
+    #[tokio::test]
+    async fn gives_a_counter_for_each_bucket_of_a_histogram() {
+        let metrics = parse(
+            "# TYPE demo_seconds histogram\n\
+             demo_seconds_bucket{path=\"/items/{id}\",le=\"0.5\"} 1\n\
+             demo_seconds_bucket{path=\"/items/{id}\",le=\"+Inf\"} 2\n\
+             demo_seconds_sum{path=\"/items/{id}\"} 3.5\n\
+             demo_seconds_count{path=\"/items/{id}\"} 2\n\
+             demo_seconds_bucket{path=\"/\",le=\"0.5\"} 4\n\
+             demo_seconds_bucket{path=\"/\",le=\"+Inf\"} 5\n\
+             demo_seconds_sum{path=\"/\"} 6.5\n\
+             demo_seconds_count{path=\"/\"} 5\n",
+        )
+        .await;
+        assert_eq!(
+            series(&metrics),
+            [
+                r#"demo_seconds_bucket{"le": "+Inf", "path": "/"} Counter 5"#,
+                r#"demo_seconds_bucket{"le": "+Inf", "path": "/items/{id}"} Counter 2"#,
+                r#"demo_seconds_bucket{"le": "0.5", "path": "/"} Counter 4"#,
+                r#"demo_seconds_bucket{"le": "0.5", "path": "/items/{id}"} Counter 1"#,
+                r#"demo_seconds_count{"path": "/"} Counter 5"#,
+                r#"demo_seconds_count{"path": "/items/{id}"} Counter 2"#,
+                r#"demo_seconds_sum{"path": "/"} Counter 6.5"#,
+                r#"demo_seconds_sum{"path": "/items/{id}"} Counter 3.5"#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn gives_a_gauge_for_each_quantile_of_a_summary() {
+        let metrics = parse(
+            "# TYPE demo_seconds summary\n\
+             demo_seconds{method=\"get\",quantile=\"0.5\"} 0.1\n\
+             demo_seconds{method=\"get\",quantile=\"0.99\"} 0.2\n\
+             demo_seconds_sum{method=\"get\"} 3.5\n\
+             demo_seconds_count{method=\"get\"} 7\n\
+             demo_seconds{method=\"put\",quantile=\"0.5\"} 0.3\n",
+        )
+        .await;
+        assert_eq!(
+            series(&metrics),
+            [
+                r#"demo_seconds_count{"method": "get"} Counter 7"#,
+                r#"demo_seconds_sum{"method": "get"} Counter 3.5"#,
+                r#"demo_seconds{"method": "get", "quantile": "0.5"} Gauge 0.1"#,
+                r#"demo_seconds{"method": "get", "quantile": "0.99"} Gauge 0.2"#,
+                r#"demo_seconds{"method": "put", "quantile": "0.5"} Gauge 0.3"#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn gives_buckets_and_quantiles_the_time_of_their_sample() {
+        let metrics = parse(
+            "# TYPE demo_seconds histogram\n\
+             demo_seconds_bucket{le=\"+Inf\"} 2 1700000000123\n\
+             # TYPE demo_bytes summary\n\
+             demo_bytes{quantile=\"0.5\"} 3 1700000000123\n",
+        )
+        .await;
+        assert_eq!(metrics.len(), 2);
+        for metric in metrics {
+            assert_eq!(
+                metric.timestamp,
+                UNIX_EPOCH + Duration::from_millis(1_700_000_000_123),
+                "time of {}",
+                metric.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn writes_a_bound_without_an_exponent() {
+        for (written, text) in [
+            ("0.005", "0.005"),
+            ("1", "1"),
+            ("1.0", "1"),
+            ("2.5", "2.5"),
+            ("1e+06", "1000000"),
+            ("+Inf", "+Inf"),
+            ("-Inf", "-Inf"),
+            ("NaN", "NaN"),
+        ] {
+            for (kind, name, label) in [
+                ("histogram", "demo_bucket", "le"),
+                ("summary", "demo", "quantile"),
+            ] {
+                let body = format!("# TYPE demo {kind}\n{name}{{{label}=\"{written}\"}} 1\n");
+                let metrics = parse(&body).await;
+                assert_eq!(metrics.len(), 1, "samples of {body}");
+                assert_eq!(metrics[0].labels[label], text, "{label} of {body}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_bound_of_a_bucket_or_a_quantile_without_its_type() {
+        let metrics = parse(
+            "demo_seconds_bucket{le=\"1.0\"} 1\n\
+             # TYPE demo_bytes_bucket untyped\n\
+             demo_bytes_bucket{le=\"1e+06\"} 2\n\
+             demo_seconds{quantile=\"0.50\"} 3\n",
+        )
+        .await;
+        assert_eq!(
+            series(&metrics),
+            [
+                r#"demo_bytes_bucket{"le": "1e+06"} Counter 2"#,
+                r#"demo_seconds_bucket{"le": "1.0"} Counter 1"#,
+                r#"demo_seconds{"quantile": "0.50"} Counter 3"#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_each_bucket_and_quantile_of_a_scrape() {
+        let body = "# TYPE demo_seconds histogram\n\
+                    demo_seconds_bucket{le=\"0.5\"} 1\n\
+                    demo_seconds_bucket{le=\"1\"} 2\n\
+                    demo_seconds_bucket{le=\"+Inf\"} 2\n\
+                    demo_seconds_sum 1.5\n\
+                    demo_seconds_count 2\n\
+                    # TYPE demo_bytes summary\n\
+                    demo_bytes{quantile=\"0.5\"} 3\n\
+                    demo_bytes{quantile=\"0.9\"} 4\n\
+                    demo_bytes_sum 7\n\
+                    demo_bytes_count 2\n\
+                    demo_up 1\n\
+                    job:demo:rate5m 1\n";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/metrics", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = BufReader::new(stream.try_clone().unwrap());
+            request
+                .lines()
+                .find(|line| line.as_ref().unwrap().is_empty());
+            let length = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        });
+        let metrics = scraper(&url).await.collect().await.unwrap();
+
+        let value = |name: &str| metrics.iter().find(|m| &*m.name == name).unwrap().value;
+        assert_eq!(value("up"), 1.0);
+        assert_eq!(value("scrape_samples_scraped"), 10.0);
     }
 }

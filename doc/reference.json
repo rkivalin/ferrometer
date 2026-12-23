@@ -1746,7 +1746,7 @@
       "type": "gauge"
     },
     {
-      "help": "The samples that the endpoint gave in the last scrape, a histogram or a summary counting as one.",
+      "help": "The samples that ferrometer took from the endpoint in the last scrape, each bucket of a histogram and each quantile of a summary counting as one.",
       "labels": [
         "scraper"
       ],
