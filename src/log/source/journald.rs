@@ -127,9 +127,7 @@ impl JournaldSource {
                 tracing::debug!(cursor = %cursor, "journald: seeking to saved cursor");
                 if let Err(e) = self.journal.seek_cursor(cursor.as_str()) {
                     tracing::warn!(error = %e, "saved cursor not found in journal, seeking to tail");
-                    self.journal
-                        .seek_tail()
-                        .map_err(|e| Error::Source(format!("seek_tail: {e}")))?;
+                    self.position_to_end()?;
                 } else {
                     let advanced = self
                         .journal
@@ -162,17 +160,25 @@ impl JournaldSource {
             }
             None => {
                 tracing::debug!("journald: no saved cursor, seeking to tail");
-                self.journal
-                    .seek_tail()
-                    .map_err(|e| Error::Source(format!("seek_tail: {e}")))?;
-                let moved = self
-                    .journal
-                    .previous()
-                    .map_err(|e| Error::Source(format!("previous after seek_tail: {e}")))?;
-                tracing::debug!(moved, "journald: seek_tail + previous");
+                self.position_to_end()?;
             }
         }
         self.positioned = true;
+        Ok(())
+    }
+
+    /// Position the journal on its last entry, so that the next one read is
+    /// the first one logged from now on. The tail alone is not enough: from
+    /// there, some versions of libsystemd never read an entry logged later.
+    fn position_to_end(&mut self) -> Result<()> {
+        self.journal
+            .seek_tail()
+            .map_err(|e| Error::Source(format!("seek_tail: {e}")))?;
+        let moved = self
+            .journal
+            .previous()
+            .map_err(|e| Error::Source(format!("previous after seek_tail: {e}")))?;
+        tracing::debug!(moved, "journald: seek_tail + previous");
         Ok(())
     }
 
@@ -597,9 +603,9 @@ mod tests {
         fields.join(";")
     }
 
-    /// The cursor of the first entry a source hands out when it starts with
-    /// `saved` as its saved cursor.
-    async fn first_shipped_after(saved: &str) -> Cursor {
+    /// A source of the host's journal that starts with `saved` as its saved
+    /// cursor.
+    fn source_with(saved: Option<&str>) -> JournaldSource {
         let config = JournaldSourceConfig {
             batch_size: 1,
             batch_max_bytes: 0,
@@ -612,9 +618,24 @@ mod tests {
             metadata: BTreeMap::new(),
         };
         let mut source = JournaldSource::new("test", &config, BTreeMap::new()).unwrap();
-        source.last_acked = Some(saved.to_string());
+        source.last_acked = saved.map(str::to_string);
+        source
+    }
+
+    /// The cursor of the first entry a source hands out when it starts with
+    /// `saved` as its saved cursor.
+    async fn first_shipped_after(saved: &str) -> Cursor {
+        let mut source = source_with(Some(saved));
         let batch = source.peek_batch().await.unwrap().unwrap();
         batch.end_cursor.clone()
+    }
+
+    /// The cursor of the entry that a source stands on once it has started
+    /// with `saved` as its saved cursor, or `None` when it stands on none.
+    fn start_position(saved: Option<&str>) -> Option<Cursor> {
+        let mut source = source_with(saved);
+        source.position_to_start().unwrap();
+        source.journal.cursor().ok()
     }
 
     #[tokio::test]
@@ -635,5 +656,23 @@ mod tests {
         // An entry from just before the oldest one left: rotated out.
         let gone = cursor_before(&oldest);
         assert_eq!(first_shipped_after(&gone).await, oldest);
+    }
+
+    #[tokio::test]
+    async fn saved_cursor_that_the_journal_refuses_starts_where_no_cursor_does() {
+        if two_oldest_cursors().is_none() {
+            eprintln!("skipped: no readable system journal");
+            return;
+        }
+        // The host may log between two starts, which moves the end.
+        for _ in 0..100 {
+            let end = start_position(None);
+            let refused = start_position(Some("garbage"));
+            if start_position(None) == end {
+                assert_eq!(refused, end, "the entry the source starts from");
+                return;
+            }
+        }
+        panic!("the journal grew during each of 100 tries");
     }
 }
