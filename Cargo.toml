@@ -66,7 +66,7 @@ tokio-util = { version = "0.7", features = ["io"], optional = true }
 async-compression = { version = "0.4", features = ["tokio", "gzip"], optional = true }
 
 # Log source: journald via libsystemd FFI
-systemd = { version = "0.10", optional = true }
+systemd = { version = "0.11", optional = true }
 
 # Log sink: Loki
 prost-types = { version = "0.14", optional = true }

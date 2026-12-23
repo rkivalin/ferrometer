@@ -664,12 +664,20 @@ mod tests {
             eprintln!("skipped: no readable system journal");
             return;
         }
+        for saved in ["garbage", "s=\0"] {
+            assert_starts_at_the_end(saved);
+        }
+    }
+
+    /// Asserts that a source with `saved` as its saved cursor starts from the
+    /// entry that one without a cursor starts from.
+    fn assert_starts_at_the_end(saved: &str) {
         // The host may log between two starts, which moves the end.
         for _ in 0..100 {
             let end = start_position(None);
-            let refused = start_position(Some("garbage"));
+            let refused = start_position(Some(saved));
             if start_position(None) == end {
-                assert_eq!(refused, end, "the entry the source starts from");
+                assert_eq!(refused, end, "the start after {saved:?}");
                 return;
             }
         }
