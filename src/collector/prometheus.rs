@@ -157,14 +157,23 @@ impl Collector for PrometheusScraper {
 }
 
 impl PrometheusScraper {
-    /// Returns the forwarded metrics plus the raw sample count (before the
-    /// histogram/summary drop), for `scrape_samples_scraped`.
     async fn scrape_and_parse(&mut self) -> Result<(Vec<Metric>, usize)> {
         let body = self.scrape().await?;
+        self.parse(&body)
+    }
 
+    /// The metrics of `body`, a scrape in the Prometheus text format, and
+    /// the number of its samples, for `scrape_samples_scraped`, which counts
+    /// a histogram or a summary as one. A sample whose name isn't plain, as
+    /// `is_plain_name` says, is in neither.
+    fn parse(&mut self, body: &str) -> Result<(Vec<Metric>, usize)> {
         let lines = body.lines().map(|l| Ok(l.to_string()));
-        let scrape = Scrape::parse(lines)
+        let mut scrape = Scrape::parse(lines)
             .map_err(|e| Error::Collector(format!("parse scrape {}: {e}", self.url)))?;
+
+        scrape
+            .samples
+            .retain(|sample| is_plain_name(&sample.metric));
 
         let samples = scrape.samples.len();
         let mut metrics = Vec::with_capacity(samples + 3);
@@ -201,11 +210,9 @@ impl PrometheusScraper {
         }
         let interned = self.cache.intern(labels);
 
-        let timestamp = sample
-            .timestamp
-            .timestamp_nanos_opt()
+        let timestamp = i64::try_from(sample.timestamp.as_nanosecond())
             .map(|ns| std::time::UNIX_EPOCH + Duration::from_nanos(ns.max(0) as u64))
-            .unwrap_or_else(std::time::SystemTime::now);
+            .unwrap_or_else(|_| std::time::SystemTime::now());
 
         Some(Metric {
             name: crate::signal::intern_name(&sample.metric),
@@ -217,12 +224,45 @@ impl PrometheusScraper {
     }
 }
 
+/// Whether `name` consists of ASCII letters, digits and underscores and
+/// doesn't start with a digit. A name with a colon, a name that the text
+/// format allows only in quotes and the empty name are not plain.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::collector::families;
+
+    async fn scraper(url: &str) -> PrometheusScraper {
+        let config: PrometheusCollectorConfig =
+            toml::from_str(&format!("url = \"{url}\"")).unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        PrometheusScraper::new("demo", &config).await.unwrap()
+    }
+
+    /// The metrics of `body`, and the number of its samples.
+    async fn parse(body: &str) -> (Vec<Metric>, usize) {
+        let mut scraper = scraper("http://127.0.0.1/metrics").await;
+        scraper.parse(body).unwrap()
+    }
+
+    /// The name, the labels, the type and the value of each metric, sorted.
+    fn series(metrics: &[Metric]) -> Vec<String> {
+        let mut series: Vec<String> = metrics
+            .iter()
+            .map(|m| format!("{}{:?} {:?} {}", m.name, m.labels, m.metric_type, m.value))
+            .collect();
+        series.sort();
+        series
+    }
 
     /// A scrape of a port that nothing listens on fails, and gives the
     /// series of the scrape's health alone.
@@ -233,10 +273,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let config: PrometheusCollectorConfig =
-            toml::from_str(&format!("url = \"http://127.0.0.1:{port}/metrics\"")).unwrap();
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut scraper = PrometheusScraper::new("demo", &config).await.unwrap();
+        let mut scraper = scraper(&format!("http://127.0.0.1:{port}/metrics")).await;
         let metrics = scraper.collect().await.unwrap();
 
         let scrape = families::groups()
@@ -245,5 +282,82 @@ mod tests {
         let (_, scrape) = scrape.unwrap();
         families::assert_of_families(&metrics, &scrape);
         families::assert_each_family(&metrics, &scrape);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_label_values_of_the_endpoint() {
+        for (written, meant) in [
+            (r"/items/{id}", "/items/{id}"),
+            (r"a,b", "a,b"),
+            (r"k=v", "k=v"),
+            (r#"say \"hi\""#, r#"say "hi""#),
+            (r"C:\\tmp", r"C:\tmp"),
+            (r"one\ntwo", "one\ntwo"),
+        ] {
+            let body = format!("demo{{first=\"1\",value=\"{written}\",last=\"2\"}} 3\n");
+            let (metrics, samples) = parse(&body).await;
+            assert_eq!(samples, 1, "samples of {body}");
+            let labels = [("first", "1"), ("last", "2"), ("value", meant)]
+                .map(|(name, value)| (name.to_string(), value.to_string()));
+            assert_eq!(*metrics[0].labels, Labels::from(labels), "labels of {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn leaves_out_a_sample_without_a_plain_name() {
+        for sample in [
+            "job:demo:rate5m 1",
+            r#"{"demo.requests",path="/"} 1"#,
+            r#"{"5xx"} 1"#,
+            r#"{""} 1"#,
+        ] {
+            let (metrics, samples) = parse(&format!("{sample}\n_demo_2xx 2\n")).await;
+            assert_eq!(
+                series(&metrics),
+                ["_demo_2xx{} Counter 2"],
+                "beside {sample}"
+            );
+            assert_eq!(samples, 1, "samples beside {sample}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_a_sample_the_type_of_its_metric() {
+        let (metrics, samples) = parse(
+            "# TYPE demo_requests_total counter\n\
+             demo_requests_total 1\n\
+             # TYPE demo_connections gauge\n\
+             demo_connections 2\n\
+             # TYPE demo_untyped untyped\n\
+             demo_untyped 3\n\
+             demo_without_type 4\n",
+        )
+        .await;
+        assert_eq!(
+            series(&metrics),
+            [
+                "demo_connections{} Gauge 2",
+                "demo_requests_total{} Counter 1",
+                "demo_untyped{} Counter 3",
+                "demo_without_type{} Counter 4",
+            ]
+        );
+        assert_eq!(samples, 4);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_time_of_a_sample_or_gives_it_that_of_the_scrape() {
+        let before = SystemTime::now();
+        let (metrics, _) = parse("demo_timed 1 1700000000123\ndemo 2\n").await;
+        let after = SystemTime::now();
+        let time = |name: &str| {
+            let metric = metrics.iter().find(|m| &*m.name == name);
+            metric.unwrap().timestamp
+        };
+        assert_eq!(
+            time("demo_timed"),
+            UNIX_EPOCH + Duration::from_millis(1_700_000_000_123)
+        );
+        assert!((before..=after).contains(&time("demo")));
     }
 }

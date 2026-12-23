@@ -303,8 +303,10 @@ What it gets goes on as follows:
 - Histograms and summaries don't fit ferrometer's counters and gauges:
   their buckets and quantiles are dropped, and their `_sum` and `_count`
   go on as counters.
-- A sample whose name has a colon, as the recording rules of Prometheus
-  name them, is left out.
+- A sample goes on only if its name consists of ASCII letters, digits and
+  underscores and doesn't start with a digit. One whose name has a colon, as
+  the recording rules of Prometheus name them, is left out, and so is one
+  whose name needs quotes, such as `{"http.requests"}`.
 - The labels of a sample stay, and the collector's
   [`static-labels`](configuration.md#metricscollectorsnamestatic-labels)
   are added, in place of a label of the same name.

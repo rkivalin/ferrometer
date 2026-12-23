@@ -54,7 +54,7 @@ regex = { version = "1", optional = true }
 nix = { version = "0.31", features = ["fs", "feature"], optional = true }
 
 # Prometheus scraper collector
-prometheus-parse = { version = "0.2", optional = true }
+prometheus-parse = { version = "0.3", optional = true }
 
 # OTLP HTTP forwarder
 prost = { version = "0.14", optional = true }
