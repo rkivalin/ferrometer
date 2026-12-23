@@ -83,7 +83,10 @@ impl JournaldSource {
         let fd = journal
             .fd()
             .map_err(|e| Error::Source(format!("journal fd: {e}")))?;
-        let async_fd = AsyncFd::new(JournalFdRef(fd))
+        // SAFETY: the fd is the one that the journal keeps for as long as it is
+        // open, and `async_fd` drops before `journal` does, as their order in
+        // the struct says.
+        let async_fd = unsafe { AsyncFd::register(JournalFdRef(fd)) }
             .map_err(|e| Error::Source(format!("register journal fd: {e}")))?;
 
         let cursor_file = CursorFile {
