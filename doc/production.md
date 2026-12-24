@@ -47,6 +47,10 @@ certificates that the system trusts. To trust a private authority:
   [`ca-cert-file`](configuration.md#metricsforwardersnameca-cert-file),
   which adds to the certificates that the system trusts.
 
+ferrometer speaks TLS 1.3 and 1.2. In TLS 1.3 it offers a post-quantum key
+exchange, `X25519MLKEM768`, and agrees on a classical one with an endpoint
+that doesn't know it.
+
 For mutual TLS, `client-cert-file` names the client certificate in PEM,
 with the certificates that its issuer needs, and `client-key-file` its
 private key, unless the key is in the same file. It goes with any way to

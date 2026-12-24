@@ -37,6 +37,7 @@ fi
 rm -rf /var/lib/apt/lists/*
 EOF
 WORKDIR /src
+COPY .cargo .cargo
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY proto proto
 COPY src src

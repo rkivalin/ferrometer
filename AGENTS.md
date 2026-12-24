@@ -10,8 +10,8 @@ systemd service under a transient user in a sandbox, and keeps nothing on
 the disk but the place in the journal that each log shipper has reached.
 Its configuration is one TOML file, `/etc/ferrometer/config.toml`.
 
-It is a single Rust binary (tokio, reqwest with rustls, prost, and
-libsystemd through the `systemd` crate), and each of its sources and
+It is a single Rust binary (tokio, reqwest with rustls on aws-lc-rs, prost,
+and libsystemd through the `systemd` crate), and each of its sources and
 destinations is a cargo feature. There is no design document: `doc/` is the
 documentation for operators, and a change that they see, such as a setting,
 a metric, a message of the log that the docs quote or what a command does,
@@ -101,6 +101,9 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   platforms that `release/publish.conf` names. `.dockerignore` lets only
   what the build needs into its context, `doc/` and `examples/` among it,
   which the tests of the reference read.
+- `.cargo/config.toml` has every build in the checkout, that of the
+  Dockerfile too, link the AWS-LC that the crate `aws-lc-sys` brings, not
+  one of the system.
 - `.github/workflows/ci.yml` runs the checks and the tests in the job
   `check`, which installs `protoc` and the headers of libsystemd first and
   runs clippy again without the default features, and builds the release

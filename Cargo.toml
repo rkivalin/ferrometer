@@ -59,7 +59,7 @@ prometheus-parse = { version = "0.3", optional = true }
 # OTLP HTTP forwarder
 prost = { version = "0.14", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
 futures-util = { version = "0.3", optional = true }
 bytes = { version = "1", optional = true }
 tokio-util = { version = "0.7", features = ["io"], optional = true }

@@ -113,17 +113,16 @@ fn execute(cli: Cli, journal: bool) -> anyhow::Result<()> {
 }
 
 async fn run(cli: Cli, journal: bool) -> anyhow::Result<()> {
-    // Install ring as the default rustls crypto provider. We link rustls
-    // with `ring` (all-Rust, no C toolchain) and `rustls-no-provider` at the
-    // reqwest layer, so reqwest's ClientBuilder would otherwise fail at
-    // runtime with "no process-level CryptoProvider available". Safe to call
-    // multiple times; only the first wins.
+    // reqwest's feature `rustls-no-provider` leaves the crypto provider of
+    // rustls to ferrometer, and building a client panics without one. Its
+    // feature `rustls` would bring the same provider, and the crates of
+    // QUIC to Cargo.lock.
     #[cfg(any(
         feature = "forwarder-otlphttp",
         feature = "collector-prometheus",
         all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
     ))]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let filter = match cli.verbose {
         0 => "ferrometer=info",

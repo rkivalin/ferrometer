@@ -1,5 +1,6 @@
 # What the Dockerfile builds from, and nothing else.
 *
+!.cargo
 !build.rs
 !Cargo.lock
 !Cargo.toml

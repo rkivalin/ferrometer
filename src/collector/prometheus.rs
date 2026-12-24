@@ -264,7 +264,7 @@ mod tests {
     async fn scraper(url: &str) -> PrometheusScraper {
         let config: PrometheusCollectorConfig =
             toml::from_str(&format!("url = \"{url}\"")).unwrap();
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         PrometheusScraper::new("demo", &config).await.unwrap()
     }
 

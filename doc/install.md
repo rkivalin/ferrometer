@@ -106,7 +106,10 @@ The tags of the releases are signed with the same key.
 A build needs Rust 1.88 or later, a C compiler, `protoc`, `pkg-config` and
 the headers of libsystemd: on Debian and Ubuntu, the packages `gcc`,
 `protobuf-compiler`, `pkg-config` and `libsystemd-dev`, and on Arch Linux
-`gcc`, `protobuf`, `pkgconf` and `systemd-libs`.
+`gcc`, `protobuf`, `pkgconf` and `systemd-libs`. The C compiler builds
+AWS-LC, the cryptography of TLS, also on a system that has it as a library:
+`AWS_LC_SYS_USE_SYSTEM=1` in the environment of the build links that
+library instead.
 
 ```sh
 git clone https://github.com/rkivalin/ferrometer
