@@ -103,10 +103,10 @@ The tags of the releases are signed with the same key.
 
 ### From source
 
-A build needs Rust 1.88 or later, `protoc`, `pkg-config` and the headers of
-libsystemd: on Debian and Ubuntu, the packages `protobuf-compiler`,
-`pkg-config` and `libsystemd-dev`, and on Arch Linux `protobuf`, `pkgconf`
-and `systemd-libs`.
+A build needs Rust 1.88 or later, a C compiler, `protoc`, `pkg-config` and
+the headers of libsystemd: on Debian and Ubuntu, the packages `gcc`,
+`protobuf-compiler`, `pkg-config` and `libsystemd-dev`, and on Arch Linux
+`gcc`, `protobuf`, `pkgconf` and `systemd-libs`.
 
 ```sh
 git clone https://github.com/rkivalin/ferrometer

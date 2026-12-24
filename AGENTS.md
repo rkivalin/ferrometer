@@ -133,12 +133,13 @@ cargo test --locked
 cargo clippy --all-targets --locked --no-default-features -- -D warnings
 ```
 
-- A build needs `protoc` for `forwarder-otlphttp`, and `pkg-config` and the
-  headers of libsystemd for `log-source-journald-systemd`, which links
-  ferrometer to libsystemd. On Debian and Ubuntu they are
+- A build needs a C compiler, `protoc` for `forwarder-otlphttp`, and
+  `pkg-config` and the headers of libsystemd for
+  `log-source-journald-systemd`, which links ferrometer to libsystemd. On
+  Debian and Ubuntu they are `gcc`, which the machines of CI have, and
   `protobuf-compiler`, `pkg-config` and `libsystemd-dev`, which CI
-  installs, and on Arch Linux `protobuf`, `pkgconf` and `systemd-libs`, as
-  [From source](doc/install.md#from-source) says.
+  installs, and on Arch Linux `gcc`, `protobuf`, `pkgconf` and
+  `systemd-libs`, as [From source](doc/install.md#from-source) says.
 - The five features are all on by default: `collector-unix`,
   `collector-prometheus`, `forwarder-otlphttp`,
   `log-source-journald-systemd` and `log-sink-loki`
