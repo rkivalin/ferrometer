@@ -22,7 +22,16 @@ The releases before were numbered `0.1.0` to `0.6.0`.
    - Debian and Ubuntu: `sudo apt install ./ferrometer_<version>-1_amd64.deb`,
      which restarts the unit if it runs. An example configuration that
      changed doesn't replace the one in `/etc/ferrometer` that was edited:
-     the package manager asks.
+     the package manager asks, and keeping the one that is there is the
+     default answer. An upgrade that nobody can answer, such as one that a
+     script runs, stops at the question with
+     `end of file on stdin at conffile prompt`. It leaves the package
+     unpacked and the unit running the old version. With
+     `-o Dpkg::Options::=--force-confold` after `apt install`, the edited
+     configuration stays without a question, and the new example goes next
+     to it as `config.toml.dpkg-dist`.
+     `sudo dpkg --force-confold --configure -a` finishes an upgrade that
+     stopped at the question.
    - Arch Linux: `sudo pacman -U ferrometer-<version>-1-x86_64.pkg.tar.zst`,
      then `sudo systemctl restart ferrometer`. An edited configuration
      stays, and an example that changed goes next to it as
@@ -41,6 +50,73 @@ as they hold the journal's own cursors, but an older version refuses the
 settings that it doesn't know.
 
 ## What an upgrade asks
+
+### After 1.98
+
+An upgrade from `1.98` or older:
+
+- **A scraper forwards histograms and summaries in full**: each bucket of a
+  histogram and each quantile of a summary, where it forwarded their `_sum`
+  and `_count` alone ([Scraping Prometheus
+  endpoints](metrics.md#scraping-prometheus-endpoints)). A target with
+  histograms gives many more series, and no setting leaves them out. A
+  scrape gives about one metric for each line of the endpoint's answer that
+  isn't a comment: `curl -s http://127.0.0.1:8405/metrics | grep -vc '^#'`
+  counts them before the upgrade, and `scrape_samples_scraped` has the
+  number of each target after it. Three things have to take that many
+  series:
+  - The receiver.
+  - The memory of ferrometer. It keeps the labels of each series for as long
+    as it runs, which takes about 1 to 2 kB a series, by the number of its
+    labels: with a target of 18 000 lines of histograms that have two labels
+    beside `le` it took 30 MB, where it took 13 MB before. Raise a
+    `MemoryMax` of the unit that is below what it needs now
+    ([Memory](production.md#memory)).
+  - [`buffer-max-metrics`](configuration.md#metricsforwardersnamebuffer-max-metrics)
+    of each forwarder. The buffer covers a shorter outage of the receiver,
+    as every collection fills more of it ([When the receiver is
+    down](production.md#when-the-receiver-is-down)). And it has to hold what
+    the collectors give at one time, which goes into it as one batch: a
+    batch of more metrics than `buffer-max-metrics`, 100 000 by default, is
+    dropped whole, without a log line, together with what waits in the
+    buffer, and nothing of it reaches the receiver.
+- **A scraper reads the labels of a sample as the text format defines
+  them.** The value of a label goes on whole, and the escapes `\\`, `\"` and
+  `\n` in it as the backslash, the quote and the line feed that they stand
+  for. Before, a value was cut at a comma, a label whose value has an equals
+  sign was dropped, the escapes went on as they are written, and a space
+  after the comma between two labels became a part of the second label's
+  name. The series of such a sample ends with the upgrade, and one with the
+  right labels begins: change the queries, dashboards and rules that match
+  the old label or value.
+- **A scraper leaves out more of the lines that the text format doesn't
+  allow**, without a log line, where the samples of most of them went on
+  before. Among them are a line with an OpenMetrics exemplar after its
+  value, with a timestamp that isn't a whole number or with anything after
+  the timestamp, with a metric name that starts with a digit, with a label
+  name outside quotes that has anything but ASCII letters, digits and
+  underscores or starts with a digit, with a label name that is there twice,
+  with a label value that isn't in double quotes, or with an escape other
+  than those three in a label value. An endpoint that answers in the
+  OpenMetrics format whatever the request asks for can have exemplars: a
+  counter with one stops, and a bucket with one is missing from its
+  histogram, so that a quantile computed from the histogram is wrong. The
+  `scrape_samples_scraped` of a target with such lines is less than the
+  count of its lines above.
+- **A certificate under one of eight intermediate authorities of emSign is
+  refused.** The private keys of these authorities are known
+  (RUSTSEC-2026-0382), and rustls-webpki, which verifies the certificate of
+  an `https` endpoint, has refused every chain with one of their public keys
+  since its version 0.103.16. Its source names them `EMDVTLSCAG3`,
+  `EMEVTLSCAG3`, `EMOVTLSCAG3` and `EMOVCSCAG3`, each with `B` and with `C`.
+  An endpoint with one of them in its chain fails, also where `ca-cert-file`
+  names its authority: it needs a certificate from another authority.
+- **The `.deb` asks about an edited configuration.** The comments of the
+  example configuration changed, so the package manager asks whether to
+  replace an `/etc/ferrometer/config.toml` that was edited: keep the one
+  that is there, which is the default answer. [Upgrading a
+  host](#upgrading-a-host) says how an upgrade that nobody can answer gets
+  past the question.
 
 ### The first 1.x release
 
