@@ -15,7 +15,8 @@ and libsystemd through the `systemd` crate), and each of its sources and
 destinations is a cargo feature. There is no design document: `doc/` is the
 documentation for operators, and a change that they see, such as a setting,
 a metric, a message of the log that the docs quote or what a command does,
-changes it in the same commit. A change that they have to act on when
+changes it in the same commit, by the rules of
+[Documentation](#documentation). A change that they have to act on when
 upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
 `doc/reference.json` is made from the code and changes with it, as
 [The reference](#the-reference) says.
@@ -499,9 +500,41 @@ receiver on the host itself, and made-up names such as `web-1` and
   journal and its cursors, the `<N>` prefixes of a log for the journal in
   sd-daemon(3), and the sandbox of the unit in systemd.exec(5).
 - The messages of ferrometer's log are part of what an operator sees. The
-  docs quote many of them, and
+  docs quote some of them, and
   [ferrometer's own log](doc/production.md#ferrometers-own-log) lists those
   to watch for: a change to one is a change to the docs too.
+
+## Documentation
+
+`doc/` is for an operator who installs, configures, runs and upgrades
+ferrometer, and who scans a page for what they need. These rules are for
+the text that a change adds or touches:
+
+- A sentence stays if it helps a typical operator to do or to decide
+  something. What nobody acts on is left out, however true it is: how the
+  code works, what Loki, systemd or a library does by itself, or what a
+  line of the log says.
+- A fact is told in one place, and another page has a link to it, with a
+  few words at most.
+- What only a few need, such as an unusual setup, an exact limit, a format
+  or a rare failure, goes under a heading `## Advanced` at the end of its
+  page, each topic below it with a heading of level 3. There is no page for
+  advanced topics alone.
+- What the tests of [The reference](#the-reference) look for in a page
+  stays there, and every setting keeps its one heading in
+  `doc/configuration.md`, in its section, however rare it is, with what it
+  does, its default and its form. What holds for all settings, such as the
+  forms of a duration, goes into the introduction of the page, once.
+- A message of the log is quoted only if an operator has to watch for it or
+  its words don't say what to do.
+- "What an upgrade asks" in `doc/upgrading.md` lists only what someone has
+  to act on, each in two or three sentences: who has to act, what they do,
+  and how they see that it is done. A change that asks nothing isn't in it.
+- A change gets new text only where the docs would be wrong without it, or
+  would lack what a typical operator needs. The fix of an edge case rarely
+  does.
+- A detail that these rules leave out isn't missing, and a review doesn't
+  ask for it.
 
 ## Commits
 
@@ -519,8 +552,9 @@ Conventional commits: `type(scope): summary`, e.g.
 - A change that an operator has to act on when upgrading, such as a
   setting, an argument or a metric that is renamed, has a `!` after its
   type and scope: `build!: require glibc 2.34 or later`. A
-  `BREAKING CHANGE:` footer may say what to do. The notes of the next
-  release list it under Upgrading.
+  `BREAKING CHANGE:` footer may say what to do. `doc/upgrading.md` lists it,
+  and so do the notes of the next release, under Upgrading, if a typical
+  installation has to act on it.
 - Add a brief body only for what would be hard to understand from the diff.
   It doesn't retell the diff or the history of the change.
 - No `Co-Authored-By` or other attribution footer.
