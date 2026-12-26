@@ -13,8 +13,8 @@ a sandboxed systemd service, in about 12 MB of memory.
 - [Metrics](metrics.md): the system collector and its metrics, scraping
   Prometheus endpoints, the metrics of ferrometer itself and sending over
   OTLP.
-- [Logs](logs.md): the journal, labels and structured metadata, Loki,
-  batches and the cursor.
+- [Logs](logs.md): the journal, labels and structured metadata, what Loki
+  refuses, and the cursor.
 - [Running in production](production.md): authentication, TLS, secrets,
   the sandboxed unit, memory, outages and ferrometer's own log.
 - [Upgrading](upgrading.md): versions, upgrading a host and what each
