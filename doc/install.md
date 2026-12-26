@@ -9,8 +9,7 @@ depend on them.
 
 - **Linux on x86_64 or aarch64, with systemd.** The packages and the binary
   need glibc 2.34 or later and libsystemd, which Debian 12, Ubuntu 22.04
-  and their successors have, and the unit runs ferrometer in a sandbox of
-  systemd.
+  and their successors have.
 - **A receiver of OTLP over HTTP**, for the metrics, such as VictoriaMetrics,
   Grafana Mimir or the OpenTelemetry Collector.
 - **Grafana Loki**, for the logs, if they are to be shipped. ferrometer
@@ -55,15 +54,14 @@ sudo pacman -U ferrometer-<version>-1-x86_64.pkg.tar.zst
 ```
 
 On aarch64, the package is `ferrometer-<version>-1-aarch64.pkg.tar.zst`. It
-installs the same files as the `.deb`, but for the [licenses](#licenses), and
-leaves the unit disabled too.
+installs the same files as the `.deb`, and leaves the unit disabled too.
 
 ### The binary
 
 `ferrometer-<version>-x86_64-linux.tar.gz` and
 `ferrometer-<version>-aarch64-linux.tar.gz` hold a folder of their own
-name, with the binary, the unit, the example configuration, the README and
-the [licenses](#licenses). The unit runs `/usr/bin/ferrometer`:
+name, with the binary, the unit and the example configuration. The unit
+runs `/usr/bin/ferrometer`:
 
 ```sh
 curl -fLO https://github.com/rkivalin/ferrometer/releases/download/v<version>/ferrometer-<version>-x86_64-linux.tar.gz
@@ -75,15 +73,6 @@ sudo install -d /etc/ferrometer
 sudo install -m 0644 config.toml /etc/ferrometer/config.toml
 sudo systemctl daemon-reload
 ```
-
-### Licenses
-
-ferrometer is under the MIT license. The binary contains code generated from
-the protocol definitions of the OpenTelemetry project, which are under the
-Apache License 2.0. The `.deb` names both in
-`/usr/share/doc/ferrometer/copyright`. The Arch package has the texts in
-`/usr/share/licenses/ferrometer/`, and an archive in its folder, as `LICENSE`
-and `LICENSE-opentelemetry-proto`.
 
 ### Checking a download
 
@@ -100,64 +89,6 @@ sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 The tags of the releases are signed with the same key.
-
-### From source
-
-A build needs Rust 1.88 or later, a C compiler, `protoc`, `pkg-config` and
-the headers of libsystemd: on Debian and Ubuntu, the packages `gcc`,
-`protobuf-compiler`, `pkg-config` and `libsystemd-dev`, and on Arch Linux
-`gcc`, `protobuf`, `pkgconf` and `systemd-libs`. The C compiler builds
-AWS-LC, the cryptography of TLS, also on a system that has it as a library:
-`AWS_LC_SYS_USE_SYSTEM=1` in the environment of the build links that
-library instead.
-
-```sh
-git clone https://github.com/rkivalin/ferrometer
-cd ferrometer
-cargo build --release --locked
-```
-
-The binary is `target/release/ferrometer`, and `examples/` has the unit,
-`ferrometer.service`, and the configuration, `config.toml`.
-`cargo install --path . --locked` builds it and installs it in
-`~/.cargo/bin` instead.
-
-A build from source reports the version of `Cargo.toml`, unless
-`FERROMETER_VERSION` in the environment of the build names another.
-`ferrometer --version` prints it.
-
-### Features
-
-A build has five features, all of them by default:
-
-| Feature | What it brings |
-| ------- | -------------- |
-| `collector-unix` | collectors of `type = "unix"`, the system metrics |
-| `collector-prometheus` | collectors of `type = "prometheus"`, the scraper |
-| `forwarder-otlphttp` | forwarders of `type = "otlphttp"`. Its build needs `protoc`. |
-| `log-source-journald-systemd` | the `journald` source of log shippers. It links ferrometer to libsystemd, which the host then needs, and its build needs the headers of libsystemd and `pkg-config`. |
-| `log-sink-loki` | the `loki` sink of log shippers |
-
-Collectors of `type = "internal"`, which report ferrometer itself, are in
-every build.
-
-The two log features work only together. A build with one of them and not
-the other ships no logs: with shippers in the configuration, it logs `log
-shippers configured but log-source-journald-systemd + log-sink-loki features
-are not compiled in; log shipping disabled` at `warn`, and goes on without
-them. A build without either doesn't link to libsystemd, for a host without
-systemd:
-
-```sh
-cargo build --release --locked --no-default-features \
-  --features collector-unix,collector-prometheus,forwarder-otlphttp
-```
-
-A configuration needs a forwarder, so a build without `forwarder-otlphttp`
-can check configurations but not run them. A collector or a forwarder of a
-type that the build leaves out passes `ferrometer config-check`, and stops
-`ferrometer run` at its start, as in `collector haproxy: prometheus scraper
-not compiled (enable feature 'collector-prometheus')`.
 
 ## Configuring ferrometer
 
@@ -192,9 +123,8 @@ endpoint = "http://loki.example.com:3100"
 
 `instance.name` names the host: every log entry has it as the label
 `instance`, and the resource attribute `service.instance.id` gives it to
-the metrics ([Telling hosts apart](metrics.md#telling-hosts-apart)). The
-example configuration explains the settings in its comments, and
-[Configuration](configuration.md) explains them in full. Check the file:
+the metrics ([Telling hosts apart](metrics.md#telling-hosts-apart)).
+[Configuration](configuration.md) has all the settings. Check the file:
 
 ```sh
 ferrometer config-check
@@ -231,25 +161,15 @@ receiver that can't be reached doesn't keep it from starting: it logs
 
 ### Seeing data arrive
 
-At the receivers, the metrics arrive within one interval, 15 seconds by
-default: in VictoriaMetrics, `node_load1` has a series with
-`service.instance.id` set to `web-1`. The logs arrive within `batch-wait`,
-5 seconds: in Loki, `{instance="web-1"}` finds them. The shipper begins at
-the end of the journal, so only what is logged from its start on arrives.
+The metrics arrive within one interval, 15 seconds by default: in
+VictoriaMetrics, `node_load1` has a series with `service.instance.id` set to
+`web-1`. The logs arrive within `batch-wait`, 5 seconds: in Loki,
+`{instance="web-1"}` finds them. A new shipper begins at the end of the
+journal, so only what is logged from then on arrives.
 
-On ferrometer's side, its `debug` log says what it sends. A drop-in, which
-`sudo systemctl edit ferrometer` opens, turns it on:
-
-```ini
-[Service]
-Environment=RUST_LOG=ferrometer=debug
-```
-
-After `sudo systemctl restart ferrometer`, the log has a line for each
-request that a receiver took, such as `forwarded metrics
-forwarder="victoriametrics" metrics=873` and `shipped log batch
-sink="journal" entries=7`. Remove the line again once done, as `debug`
-logs every collection too.
+At `debug`, ferrometer's own log has a line for each request that a receiver
+took, `forwarded metrics` or `shipped log batch`
+([ferrometer's own log](production.md#ferrometers-own-log)).
 
 ### In the foreground
 
@@ -265,6 +185,50 @@ Ctrl-C stops it. Outside the unit, `STATE_DIRECTORY` isn't set, so a log
 shipper needs a
 [`cursor-file`](configuration.md#logsshippersnamesourcecursor-file) of its
 own, such as `cursor-file = "/var/tmp/ferrometer/journal.cursor"`.
+
+## Building from source
+
+A build needs Rust 1.88 or later, a C compiler, `protoc`, `pkg-config` and
+the headers of libsystemd: on Debian and Ubuntu, the packages `gcc`,
+`protobuf-compiler`, `pkg-config` and `libsystemd-dev`, and on Arch Linux
+`gcc`, `protobuf`, `pkgconf` and `systemd-libs`.
+
+```sh
+git clone https://github.com/rkivalin/ferrometer
+cd ferrometer
+cargo build --release --locked
+```
+
+The binary is `target/release/ferrometer`, and `examples/` has the unit,
+`ferrometer.service`, and the configuration, `config.toml`.
+
+A build from source reports the version of `Cargo.toml`, unless
+`FERROMETER_VERSION` in the environment of the build names another.
+
+### Features
+
+A build has five features, all of them by default:
+
+| Feature | What it brings |
+| ------- | -------------- |
+| `collector-unix` | collectors of `type = "unix"`, the system metrics |
+| `collector-prometheus` | collectors of `type = "prometheus"`, the scraper |
+| `forwarder-otlphttp` | forwarders of `type = "otlphttp"`. Its build needs `protoc`. |
+| `log-source-journald-systemd` | the `journald` source of log shippers. Its build needs `pkg-config` and the headers of libsystemd, and the host needs libsystemd. |
+| `log-sink-loki` | the `loki` sink of log shippers |
+
+A configuration with a collector or a forwarder of a type that the build
+leaves out passes `ferrometer config-check`, and stops `ferrometer run` at
+its start. Every configuration has a forwarder, so a build without
+`forwarder-otlphttp` can only check one. Log shippers need both log
+features: a build that lacks one of them runs, but ships no logs.
+
+A build for a host without systemd leaves both out:
+
+```sh
+cargo build --release --locked --no-default-features \
+  --features collector-unix,collector-prometheus,forwarder-otlphttp
+```
 
 ## Next
 

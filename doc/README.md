@@ -6,8 +6,8 @@ and sensors, scrapes Prometheus endpoints, and sends the metrics to a
 receiver over OTLP. It ships the systemd journal to Grafana Loki. It runs as
 a sandboxed systemd service, in about 12 MB of memory.
 
-- [Installing ferrometer](install.md): what it needs, getting it, the
-  features of a build, a first configuration and seeing data arrive.
+- [Installing ferrometer](install.md): what it needs, getting it, a first
+  configuration, seeing data arrive and building from source.
 - [Configuration](configuration.md): every setting, the placeholders and
   the command line.
 - [Metrics](metrics.md): the system collector and its metrics, scraping

@@ -143,7 +143,8 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   Debian and Ubuntu they are `gcc`, which the machines of CI have, and
   `protobuf-compiler`, `pkg-config` and `libsystemd-dev`, which CI
   installs, and on Arch Linux `gcc`, `protobuf`, `pkgconf` and
-  `systemd-libs`, as [From source](doc/install.md#from-source) says.
+  `systemd-libs`, as
+  [Building from source](doc/install.md#building-from-source) says.
 - The five features are all on by default: `collector-unix`,
   `collector-prometheus`, `forwarder-otlphttp`,
   `log-source-journald-systemd` and `log-sink-loki`

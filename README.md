@@ -104,8 +104,9 @@ latest release.
 
 ## Development
 
-A build needs what [From source](doc/install.md#from-source) lists. Before
-a commit:
+A build needs what
+[Building from source](doc/install.md#building-from-source) lists. Before a
+commit:
 
 ```sh
 cargo fmt --check
