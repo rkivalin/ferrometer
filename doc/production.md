@@ -223,7 +223,9 @@ journalctl -u ferrometer -p err --grep 'log ship keeps failing'
 A collector of `type = "internal"` gives a metric to alert on,
 `ferrometer_log_shipper_lag_seconds`, which grows for each shipper as long
 as Loki doesn't take its batch
-([ferrometer itself](metrics.md#ferrometer-itself)).
+([ferrometer itself](metrics.md#ferrometer-itself)). If it grows and the log
+has no failure, Loki takes the connection and doesn't answer ([A Loki that
+never answers](logs.md#a-loki-that-never-answers)).
 
 ## Stopping and restarting
 
