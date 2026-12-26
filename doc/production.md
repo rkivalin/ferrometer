@@ -27,11 +27,8 @@ username = "web-1"
 password-file = "${env:CREDENTIALS_DIRECTORY}/otlp-password"
 ```
 
-ferrometer reads the files of secrets once, when it starts, and leaves out
-the white space at their ends. A new secret takes a restart, and a file
-that it can't read stops it at the start with `failed to read` and the
-path. Credentials go as they are with every request, so the endpoints that
-take them should be `https`.
+Credentials go as they are with every request, so the endpoints that take
+them should be `https`.
 
 ## TLS
 
@@ -46,10 +43,6 @@ certificates that the system trusts. To trust a private authority:
 - for one endpoint, name it in its
   [`ca-cert-file`](configuration.md#metricsforwardersnameca-cert-file),
   which adds to the certificates that the system trusts.
-
-ferrometer speaks TLS 1.3 and 1.2. In TLS 1.3 it offers a post-quantum key
-exchange, `X25519MLKEM768`, and agrees on a classical one with an endpoint
-that doesn't know it.
 
 For mutual TLS, `client-cert-file` names the client certificate in PEM,
 with the certificates that its issuer needs, and `client-key-file` its
@@ -67,8 +60,7 @@ ca-cert-file = "/etc/ferrometer/internal-ca.pem"
 
 The certificates can stay in `/etc/ferrometer` for anyone to read, and the
 key is a credential ([Secrets](#secrets)). ferrometer reads these files
-once, when it starts, and a file that it can't read, or a key that doesn't
-fit, stops it.
+once, when it starts, so a renewed certificate takes a restart.
 
 ## Secrets
 
@@ -115,10 +107,10 @@ LoadCredentialEncrypted=otlp-password:/etc/credstore.encrypted/ferrometer-otlp-p
 
 Each secret, such as the password of Loki, a bearer token or the key of a
 client certificate, has a line of its own. Restart ferrometer for a new
-line to take effect. A secret in the environment, through `${env:VAR}` and
-`Environment=` in a drop-in, works too, but every user of the host can read
-the environment of a unit with `systemctl show`, so keep secrets in
-credentials.
+line, or for a secret that changed, to take effect. A secret in the
+environment, through `${env:VAR}` and `Environment=` in a drop-in, works
+too, but every user of the host can read the environment of a unit with
+`systemctl show`, so keep secrets in credentials.
 
 ## The systemd unit
 
@@ -137,15 +129,7 @@ and with as few privileges as it can:
   directory read-only for it. A
   [`cursor-file`](configuration.md#logsshippersnamesourcecursor-file)
   elsewhere needs `ReadWritePaths=` in a drop-in.
-- **The filesystems as they are.** `ProtectHome=read-only` rather than
-  `yes` keeps `/home` and `/root` visible, so that their sizes are those of
-  their filesystems. `ProtectProc=invisible` hides the other processes, and
-  the unit doesn't set `ProcSubset=pid`, which would hide the files of
-  `/proc` that the system collector reads.
-- **No privileges.** It has no capabilities, can't gain any, can't load
-  kernel modules, and opens only sockets of IPv4, IPv6, netlink and local
-  ones. Its system calls are those of a common service, without
-  those that need privileges or change limits.
+- **No privileges.** It has no capabilities and can't gain any.
 - **Restarts.** `Restart=on-failure` starts it again 5 seconds after it
   exits with an error ([Stopping and restarting](#stopping-and-restarting)).
 
@@ -162,16 +146,15 @@ ExecStart=/usr/bin/ferrometer run --config /etc/ferrometer/edge.toml
 ## Memory
 
 In a test on a host with about 900 series every 15 seconds, a scraper and
-the journal shipped to Loki, ferrometer took about 12 MB of resident
-memory, or 8 MB with the shared libraries counted in proportion (its PSS).
-What adds to it:
+the journal shipped to Loki, ferrometer took about 12 MB of memory. What
+adds to it:
 
-- **The buffer of each forwarder.** A metric in it takes about 60 bytes,
-  since the names and the labels of a series are kept once for all its
-  samples. A full buffer of the default 100 000 metrics takes about 6 MB.
-- **Series.** Each set of labels is kept once, for as long as ferrometer
-  runs, so a host with many disks, interfaces or sensors takes a little
-  more ([hwmon](metrics.md#hwmon)).
+- **The buffer of each forwarder.** A metric in it takes about 60 bytes, so
+  a full buffer of the default 100 000 metrics takes about 6 MB.
+- **Series.** ferrometer keeps the labels of each series for as long as it
+  runs, which takes about 1 to 2 kB a series. A scrape target with many
+  histograms adds the most: with one of 18 000 series, ferrometer took
+  30 MB in a test.
 - **The batch of each shipper**, up to
   [`batch-max-bytes`](configuration.md#logsshippersnamesourcebatch-max-bytes)
   of entries, 1 MB by default. Beyond it, the journal holds the logs.
@@ -193,19 +176,14 @@ buffer, up to
 How long that lasts depends on how many metrics the host gives: with 900
 series every 15 seconds, 3600 a minute, the default 100 000 last about 28
 minutes. `ferrometer run -v` logs how many each collection gives, as
-`collected collector=system count=873`. Each 100 000 more metrics of buffer
-take about 6 MB.
+`collected collector=system count=873`.
 
-- Once the buffer is full, the oldest batches are dropped to make room,
-  without a log line: what is kept is the end of the outage.
-- The forwarder tries again after 1 second, then 2, 4 and so on up to
-  [`backoff-max`](configuration.md#metricsforwardersnamebackoff-max), 5
-  minutes by default, and logs `forward failed` at `warn` each time. So it
-  notices that the receiver is back at its next attempt, up to 5 minutes
-  later.
-- Then it sends the buffer, oldest first, in requests of up to
-  [`request-max-metrics`](configuration.md#metricsforwardersnamerequest-max-metrics)
-  metrics, one after the other until it is empty.
+Once the buffer is full, the oldest metrics are dropped to make room,
+without a log line: what is kept is the end of the outage. The forwarder
+tries again after a wait that grows to
+[`backoff-max`](configuration.md#metricsforwardersnamebackoff-max), 5
+minutes by default, so it can take that long to notice that the receiver is
+back. Then it sends the buffer, oldest first.
 
 A forwarder treats every answer other than 2xx alike, as a reason to send
 the same request again later. A receiver that refuses a request for what
@@ -216,29 +194,27 @@ sign of it.
 
 ### Logs
 
-The journal is the buffer: ferrometer holds the batch that it is trying to
-send and nothing more, and sends it again after a wait that grows to
-[`backoff-max`](configuration.md#logsshippersnamebackoff-max) of the
-shipper, 5 minutes by default, logging `log ship failed` at `warn` each
-time. Once Loki takes it, the shipper goes on through what was logged
-meanwhile. Two things limit that:
+The journal is the buffer: a shipper sends its batch again until Loki takes
+it, after a wait that grows to
+[`backoff-max`](configuration.md#logsshippersnamebackoff-max), 5 minutes by
+default, and then goes on through what was logged meanwhile. Two things
+limit that:
 
 - The journal keeps entries as long as its own limits allow, which
   `journald.conf` sets. What it removes before the shipper gets to it is
-  lost, and ferrometer logs it when it starts
+  lost, and ferrometer logs that only when it starts
   ([The cursor](logs.md#the-cursor)).
 - Loki refuses entries that are older than it takes, with `400`, and
   ferrometer drops those ([When Loki refuses a
   batch](logs.md#when-loki-refuses-a-batch)).
 
-From the tenth failure in a row on, about eight and a half minutes into an
-outage by default, a shipper logs `log ship keeps failing` at `error`
-instead, and once Loki takes a batch again, `log shipper recovered` at
-`info`. While other shippers and hosts still reach Loki, it isn't an outage:
-Loki answers some requests that it will never take with `500`, and the
-shipper gets no further until what Loki has against the batch is dealt with.
-The `error` in the line has Loki's answer, and `sink` the name of the
-shipper:
+A shipper logs each failure as `log ship failed` at `warn`, and from the
+tenth in a row on, about eight and a half minutes into an outage by default,
+as `log ship keeps failing` at `error`. While other shippers and hosts still
+reach Loki, it isn't an outage: Loki answers some requests that it will
+never take with `500`, and the shipper ships nothing newer until what Loki
+has against the batch is dealt with. The `error` in the line has Loki's
+answer, and `sink` the name of the shipper:
 
 ```sh
 journalctl -u ferrometer -p err --grep 'log ship keeps failing'
@@ -251,118 +227,86 @@ as Loki doesn't take its batch
 
 ## Stopping and restarting
 
-On `SIGTERM`, which `systemctl stop` and `systemctl restart`, an upgrade of
-the package and the shutdown of the host send, or on `SIGINT`, Ctrl-C,
-ferrometer stops in order:
+ferrometer stops on `SIGTERM`, which `systemctl stop` and
+`systemctl restart`, an upgrade of the package and the shutdown of the host
+send, and on Ctrl-C:
 
-- The collections in flight are ended, and what has been collected goes to
-  the forwarders.
-- Each forwarder finishes the request in flight, then makes a last one,
-  with the oldest metrics of its buffer, up to `request-max-metrics`. What
-  is left in its buffer after that is lost.
-- Each shipper stops where it is, without waiting for its request. The
-  batch that Loki hasn't taken is sent again after the restart, and the
-  source makes a last attempt at a cursor file that it couldn't write.
-- ferrometer logs `received shutdown signal`, with the name of the signal,
-  `shutdown complete` and `log shipper stopped`, and exits with status 0.
+- Each forwarder makes one last request, with the oldest metrics of its
+  buffer, up to
+  [`request-max-metrics`](configuration.md#metricsforwardersnamerequest-max-metrics).
+  The rest of its buffer is lost, and so is that request if it fails.
+- Each shipper goes on after the restart from where it was, and sends a
+  batch again that Loki hadn't taken ([The cursor](logs.md#the-cursor)).
 
-With receivers that answer, that takes milliseconds. Against one that has
-stopped answering, a forwarder can take its
-[`timeout`](configuration.md#metricsforwardersnametimeout) twice, for the
-request in flight and for the last one. 45 seconds after the signal,
-ferrometer stops waiting, logs `tasks still running after the shutdown
-grace period, exiting without them` at `warn`, and exits. That is within
-the 90 seconds that systemd gives a service to stop by default, so the unit
-needs no stop timeout or signal of its own.
+There is no reload: a change of the configuration takes a restart.
 
-There is no reload: a change of the configuration or of a secret takes a
-restart.
-
-ferrometer exits with status 1 when it can't start: a configuration that
-it refuses, a placeholder whose variable isn't set, a file of a secret or a
-certificate that it can't read, a journal that it can't open, a cursor file
-that it can't read, or a type of collector that its build leaves out. Under
-the unit, systemd starts it again 5 seconds later, and again, and each
-start logs the error once more. Once it runs, trouble doesn't stop it: it
+When ferrometer can't start, as with a configuration that it refuses or a
+file of a secret that it can't read, it logs the error and exits with
+status 1. Under the unit, systemd starts it again 5 seconds later, and
+again, until the cause is fixed. Once it runs, trouble doesn't stop it: it
 logs it and tries again.
 
 ## ferrometer's own log
 
-ferrometer logs to standard error, which the journal keeps under systemd:
-
-```sh
-journalctl -u ferrometer
-```
-
-When its standard error is the stream to the journal that systemd names
-in `JOURNAL_STREAM`, ferrometer writes each line with no time of its own
-and with its level as the syslog priority, which the journal takes for the
-entry's own: `error` is `err`, `warn` is `warning`, `info` is `info`, and
-`debug` and `trace` are `debug`. So this shows what went wrong:
+Under systemd, the journal has ferrometer's log, each line with its level as
+the priority. So this shows what went wrong:
 
 ```sh
 journalctl -u ferrometer -p warning
 ```
 
-The message of an entry reads:
-
-```text
-ferrometer::pipeline: pipeline started collectors=1 forwarders=1
-```
-
-The journal makes an entry of each line, so a message of several lines,
-such as a `forward failed` with the page that a proxy answered, is several
-entries, all with the priority of the message.
-
-Everywhere else a line has the time and the level, also when a service
-sends the standard error of ferrometer to a file or a pipe. On a terminal it
-has colors too, unless `NO_COLOR` is set:
-
-```text
-2026-12-20T22:36:06.884137Z  INFO ferrometer::pipeline: pipeline started collectors=1 forwarders=1
-```
-
-The error that ferrometer exits with, such as when it can't start, goes to
-standard error too, without a time or a level: `Error: config error: at
-least one forwarder must be configured`. In the journal each of its lines
-has the priority `err`, so `journalctl -u ferrometer -p err` shows it.
-
-Standard output has only what a command prints as its result, such as the
-line of `ferrometer config-check`, and stays empty in a run. To keep the log
-of a run in a shell, redirect standard error:
-
-```sh
-ferrometer run 2> ferrometer.log
-```
-
 ferrometer logs at `info` and above by default. `--verbose`, or `RUST_LOG`
 in the environment, logs more ([The command line and the
 environment](configuration.md#the-command-line-and-the-environment)). Under
-the unit, a drop-in sets it:
+the unit, a drop-in, which `sudo systemctl edit ferrometer` opens, sets it
+until it is removed again:
 
 ```ini
 [Service]
 Environment=RUST_LOG=ferrometer=debug
 ```
 
-What goes wrong shows in the log, and in the receiver as series that stop.
+Restart ferrometer for it to take effect.
+
 A log shipper that falls behind shows in a metric too, with a collector of
 `type = "internal"` ([ferrometer itself](metrics.md#ferrometer-itself)). The
 lines to watch:
 
-| The log says | Level | What happened |
-| ------------ | ----- | ------------- |
-| `forward failed` | `warn` | A request to the receiver failed, and will be sent again. |
-| `log ship failed` | `warn` | A request to Loki failed, and will be sent again. |
-| `log ship keeps failing`, `log shipper recovered` | `error`, `info` | Ten requests of a shipper to Loki or more failed in a row, and Loki answered again ([When Loki refuses a batch](logs.md#when-loki-refuses-a-batch)). |
-| `sink rejected entries as invalid; dropping them (valid entries in the request were still ingested)` | `error` | Loki refused entries with `400`, and they are lost. |
-| `sink rejected batch as too large, splitting` | `warn` | Loki refused a request as too large, and gets it in parts. |
-| `dropping log entry: sink rejects it as too large on its own` | `error` | Loki refused an entry as too large, and it is lost. |
-| `log source read failed` | `warn` | A read of the journal failed, and will be tried again. |
-| `journald: cursor write failed, …` | `warn` | The cursor file can't be written ([The cursor](logs.md#the-cursor)). |
-| `journald: saved cursor is no longer in the journal, …` | `warn` | The journal removed entries before they were shipped. |
-| `collect failed` | `warn` | A sub-collector of the system collector couldn't read what it needs. |
-| `collector exceeded max_runtime, aborted` | `warn` | A collection took longer than its `max-runtime`. |
-| `scrape target down`, `scrape target recovered` | `warn`, `info` | A scraped endpoint stopped and started answering. |
-| `log shippers configured but log-source-journald-systemd + log-sink-loki features are not compiled in; log shipping disabled` | `warn` | The build leaves out a feature that the shippers need ([Features](install.md#features)). |
-| `tasks still running after the shutdown grace period, exiting without them` | `warn` | A stop took longer than 45 seconds. |
+| The log says | Level | What to do |
+| ------------ | ----- | ---------- |
+| `forward failed` | `warn` | The request is sent again. If the line keeps coming, bring the receiver back before the buffer is full, or see to what it refuses ([Metrics](#metrics)). |
+| `log ship failed` | `warn` | Nothing, unless it goes on: the batch is sent again. |
+| `log ship keeps failing` | `error` | See what Loki's answer says. The shipper ships nothing newer until Loki takes the batch ([Logs](#logs)). `log shipper recovered` at `info` says that it is over. |
+| `sink rejected entries as invalid; dropping them (valid entries in the request were still ingested)` | `error` | The entries that Loki refused with `400` are lost. Correct what its message names, such as a limit of Loki or the shipper's labels ([When Loki refuses a batch](logs.md#when-loki-refuses-a-batch)). |
+| `dropping log entry: sink rejects it as too large on its own` | `error` | The entry is lost. Raise the size of a request that Loki, or a proxy in front of it, takes. |
+| `log source read failed` | `warn` | The shipper tries again. If the line keeps coming, see what is wrong with the journal, as no logs are shipped. |
+| `journald: cursor write failed, …` | `warn` | Make room on the disk, or make the directory of the cursor file writable. The shipping goes on, but a restart before that sends again what was shipped since. |
+| `journald: saved cursor is no longer in the journal, …` | `warn` | The entries that the journal removed before they were shipped are lost. Raise its limits in `journald.conf` to cover a longer stop or outage. If the line comes after each reboot, keep the journal on the disk with `Storage=persistent` there. |
+| `collect failed` | `warn` | The system collector gave nothing that time. If the line keeps coming, leave the sub-collector that `error` names out of [`collectors`](configuration.md#metricscollectorsnamecollectors). |
+| `collector exceeded max_runtime, aborted` | `warn` | The collector gave nothing that time. Look for a network filesystem whose server doesn't answer, and take only the types of the local ones with [`filesystem-fs-types`](configuration.md#metricscollectorsnamefilesystem-fs-types). |
+| `scrape target down` | `warn` | Look at the endpoint. `scrape target recovered` at `info` says that it answers again. |
+
+## Advanced
+
+### How long a stop takes
+
+With receivers that answer, a stop takes milliseconds. Against one that has
+stopped answering, a forwarder can take its
+[`timeout`](configuration.md#metricsforwardersnametimeout) twice, for the
+request in flight and for the last one. 45 seconds after the signal,
+ferrometer exits without waiting any longer, within the 90 seconds that
+systemd gives a service to stop by default.
+
+### The form of the log
+
+The log goes to standard error. When that is the stream to the journal that
+systemd names in `JOURNAL_STREAM`, a line has no time and no level of its
+own, and its entry has the priority `err` for `error`, `warning` for `warn`,
+`info` for `info`, and `debug` for `debug` and `trace`. A message of several
+lines is several entries of that priority. The error that ferrometer exits
+with has `err`.
+
+Everywhere else a line has the time and the level, and on a terminal it has
+colors, unless `NO_COLOR` is set. Standard output has only what a command
+prints as its result, so to keep the log of a run in a shell, redirect
+standard error, as in `ferrometer run 2> ferrometer.log`.
