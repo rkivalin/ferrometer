@@ -12,18 +12,7 @@ Each collector collects as soon as ferrometer starts, and then every
 [`interval`](configuration.md#metricscollectorsnameinterval), 15 seconds by
 default. A collection that takes longer than
 [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) is ended
-and gives nothing, and a collector never runs two collections at once: one
-that is due while the last still runs waits for it.
-
-Collections that run at the same time go to the forwarders together: one
-that has ended waits for the others until a second after it began. Each
-forwarder joins what it gets into requests of up
-to [`request-max-metrics`](configuration.md#metricsforwardersnamerequest-max-metrics)
-metrics, and holds what it couldn't send yet in a buffer
-([Sending over OTLP](#sending-over-otlp)).
-
-A metric is a counter or a gauge, with a value, labels and the time it was
-read at. A collector's
+and gives nothing. A collector's
 [`static-labels`](configuration.md#metricscollectorsnamestatic-labels) are
 added to each of its metrics.
 
@@ -52,11 +41,10 @@ instance = "web-1"
 ### Resource attributes
 
 The [`resource-attributes`](configuration.md#metricsforwardersnameresource-attributes)
-of a forwarder go with every request, once for all its metrics, apart from
-the labels of each one. VictoriaMetrics adds them to every series as
-labels, with their names as they are, such as `service.instance.id`. Other
-receivers keep them apart or turn them into labels by rules of their own,
-which their documentation gives.
+of a forwarder go with every request, apart from the labels of each metric.
+VictoriaMetrics adds them to every series as labels, with their names as
+they are, such as `service.instance.id`. Other receivers have rules of their
+own.
 
 ## The system collector
 
@@ -64,9 +52,8 @@ A collector of `type = "unix"` reads the host: CPU, memory, disks,
 filesystems, software RAID, sensors, network interfaces, the load and the
 kernel. Its metrics have the names that
 [node_exporter](https://github.com/prometheus/node_exporter) gives them where
-it has them, so that queries and dashboards made for it work. Everything it
-reads can be read without privileges, so the sandbox of the systemd unit
-doesn't keep it from anything.
+it has them, so that queries and dashboards made for it work. The collector
+needs no privileges.
 
 It runs the sub-collectors that
 [`collectors`](configuration.md#metricscollectorsnamecollectors) lists, all
@@ -161,15 +148,9 @@ is `false`. A filesystem whose `statvfs` fails is left out. Network
 filesystems are reported too, and one whose server doesn't answer can hold
 the collection up until `max-runtime` ends it.
 
-ferrometer sees the mounts as its process has them. Under the systemd unit,
-`ProtectHome=read-only` keeps `/home` and `/root` as they are, so that
-their sizes are those of their filesystems.
-
 ### md
 
-The arrays of Linux software RAID, from `/sys/block/md*/md/`, which anyone
-may read: no `mdadm` and no privileges. On a host without the md module,
-where `/proc/mdstat` is missing, it costs a single check. Each has the
+The arrays of Linux software RAID, from `/sys/block/md*/md/`. Each has the
 label `device`, the name of the array, such as `md0`, and the metrics of a
 member have `disk` too, the name of the member, such as `sda1`.
 
@@ -204,8 +185,7 @@ from the `disk` sub-collector.
 The sensors of the host, from `/sys/class/hwmon`: temperatures, fans,
 voltages, currents, power, energy and humidity, of whatever the drivers of
 the host register, such as drives, processors, memory and graphics cards.
-It needs no daemon and no privileges, and drive temperatures need neither
-`hddtemp` nor `smartctl`.
+Drive temperatures need neither `hddtemp` nor `smartctl`.
 
 - NVMe drives register their sensors on their own.
 - SATA and SAS drives need the `drivetemp` module, which the kernel doesn't
@@ -220,11 +200,9 @@ It needs no daemon and no privileges, and drive temperatures need neither
 
 Each series has the labels `chip`, the device that the sensors belong to,
 such as `nvme_nvme0` or `platform_coretemp_0`, and `sensor`, such as
-`temp1`. `chip` names the device rather than its number under
-`/sys/class/hwmon`, which can change at every start of the host. When the
-device is a drive with a single block device, the series also has `disk`,
-the name of that device, such as `nvme0n1` or `sda`, so that it can be matched with
-the metrics of `disk` and `md`.
+`temp1`. When the device is a drive with a single block device, the series
+also has `disk`, the name of that device, such as `nvme0n1` or `sda`, so
+that it can be matched with the metrics of `disk` and `md`.
 
 | Sensor | Reading | Limits | Alarms |
 | ------ | ------- | ------ | ------ |
@@ -240,8 +218,7 @@ All but the energy reading are gauges, and each is there only where the
 driver has it. The readings and the limits are in degrees Celsius,
 revolutions per minute, volts, amperes, watts and joules, and humidity is
 as the kernel gives it, in thousandths of a percent. An alarm is `0` or
-`1`. A temperature of -273.15 °C or 65261.85 °C is what NVMe drives report
-for a limit that isn't set, and is left out.
+`1`.
 
 Two series name things rather than measure them:
 
@@ -296,33 +273,10 @@ url = "http://127.0.0.1:8405/metrics"
 job = "haproxy"
 ```
 
-What it gets goes on as follows:
-
-- Counters stay counters and gauges stay gauges. A sample without a type
-  goes on as a counter.
-- A histogram goes on as counters: `<name>_bucket` for each of its buckets,
-  with the bucket's upper bound in the label `le`, `<name>_sum` and
-  `<name>_count`.
-- A summary goes on as a gauge `<name>` for each of its quantiles, with the
-  quantile in the label `quantile`, and as the counters `<name>_sum` and
-  `<name>_count`.
-- The `le` of a histogram and the `quantile` of a summary that the endpoint
-  declares as such, in a `# TYPE` line, are written as plain decimal
-  numbers, in the shortest form and without an exponent: `le="1.0"` goes on
-  as `le="1"`, and `le="1e+06"` as `le="1000000"`. The last bucket of a
-  histogram has `le="+Inf"`. A query that matches `le` has to name it in
-  this form, as in `demo_seconds_bucket{le="1"}`. A bucket or a quantile
-  that comes without that declaration is a sample like any other, and keeps
-  its label as the endpoint writes it.
-- A sample goes on only if its name consists of ASCII letters, digits and
-  underscores and doesn't start with a digit. One whose name has a colon, as
-  the recording rules of Prometheus name them, is left out, and so is one
-  whose name needs quotes, such as `{"http.requests"}`.
-- The labels of a sample stay, and the collector's
-  [`static-labels`](configuration.md#metricscollectorsnamestatic-labels)
-  are added, in place of a label of the same name.
-- A sample keeps the time that the endpoint gives it, and otherwise gets
-  the time of the scrape.
+Counters, gauges, histograms and summaries go on with their labels. A query
+that matches the label `le` of a histogram has to name the bound in its
+shortest form: `le="1.0"` goes on as `le="1"`
+([What a scrape becomes](#what-a-scrape-becomes)).
 
 ### Scrape health
 
@@ -339,15 +293,9 @@ table. A scrape fails when the endpoint can't be reached, answers with a
 status other than 2xx, takes longer than
 [`scrape-timeout`](configuration.md#metricscollectorsnamescrape-timeout), or
 gives a body that can't be read. It then gives no samples of the endpoint,
-rather than the last ones again, and `up` is `0`: alert on `up == 0` rather
-than on a series that goes missing. A scrape that
-[`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) ends
-gives nothing at all, `up` included.
-
-ferrometer logs a failure when the endpoint goes down, `scrape target down`
-at `warn`, and when it comes back, `scrape target recovered` at `info` with
-the number of scrapes that failed in between. The failures in between are
-logged at `debug`.
+and `up` is `0`: alert on `up == 0` rather than on a series that goes
+missing. ferrometer logs the reason, as `scrape target down` at `warn`, when
+the endpoint goes down, and not again for each scrape.
 
 ## ferrometer itself
 
@@ -359,36 +307,27 @@ is none unless the configuration has one:
 type = "internal"
 ```
 
-It takes `interval`, `max-runtime` and `static-labels`, as every collector
-does, and gives one metric:
+It gives one metric:
 
 | Metric | Type | Labels | What |
 | ------ | ---- | ------ | ---- |
 | `ferrometer_log_shipper_lag_seconds` | gauge | `shipper` | the age of the oldest entry that the log shipper has read and Loki hasn't taken, `0` when there is none |
 
-There is a series for each [log shipper](logs.md) from the start on, with
-the name of its table in `shipper`, and none without log shippers, also
-where the build leaves their features out ([Features](install.md#features)).
-
-The age counts from the time that the journal recorded the entry at. It is
-`0` while a shipper waits for entries or collects a batch, and a few seconds
-while it sends one, as the first entry of the batch has waited up to
-[`batch-wait`](configuration.md#logsshippersnamesourcebatch-wait) for the
-others. After a stop or an outage it starts as high as the shipper is
-behind, and falls as the shipper catches up. While Loki is down, never
-answers, or keeps refusing the same batch, it grows by a second each second.
-So alert on a lag that stays high for some minutes. In PromQL, this finds a
-shipper that has been more than ten minutes behind for five minutes, which
-is a quarter of an hour after it got stuck:
+There is a series for each [log shipper](logs.md), with the name of its
+table in `shipper`. While Loki is down, never answers, or keeps refusing the
+same batch, the lag grows by a second each second, and after a stop or an
+outage it falls as the shipper catches up. So alert on a lag that stays high
+for some minutes. In PromQL, this finds a shipper that has been more than
+ten minutes behind for five minutes:
 
 ```promql
 min_over_time(ferrometer_log_shipper_lag_seconds[5m]) > 600
 ```
 
-[When Loki refuses a batch](logs.md#when-loki-refuses-a-batch) says what to
-look for then. The lag doesn't show a journal that can't be read, from which
-the shipper gets no entries: that is `log source read failed` in
-[ferrometer's own log](production.md#ferrometers-own-log).
+[When the receiver is down](production.md#logs) says what to look for then.
+The lag doesn't show a journal that can't be read, from which the shipper
+gets no entries: that is `log source read failed` in [ferrometer's own
+log](production.md#ferrometers-own-log).
 
 ## Sending over OTLP
 
@@ -399,35 +338,35 @@ protobuf, compressed with gzip unless
 with `/v1/metrics` added. VictoriaMetrics, Grafana Mimir and the
 OpenTelemetry Collector are such receivers.
 
-- A counter is a monotonic, cumulative sum, and a gauge a gauge, with the
-  value as a floating-point number and the time it was read at.
-- The labels of a metric are the attributes of its data point.
-- The resource of each request has the forwarder's
-  [resource attributes](#resource-attributes), and nothing else.
+What a forwarder can't send waits in a buffer in memory ([When the receiver
+is down](production.md#when-the-receiver-is-down)).
 
-A forwarder keeps the batches that it hasn't sent yet in a buffer of up to
-[`buffer-max-metrics`](configuration.md#metricsforwardersnamebuffer-max-metrics)
-metrics, and sends them oldest first. A request that fails, whether the
-receiver can't be reached or answers with a status other than 2xx, goes
-back to the front of the buffer, and the forwarder tries again after a wait
-that grows from
-[`backoff-initial`](configuration.md#metricsforwardersnamebackoff-initial)
-to [`backoff-max`](configuration.md#metricsforwardersnamebackoff-max). It
-logs `forward failed` at `warn` for every request that fails. When the
-buffer is full, the oldest batches are dropped. [When the receiver is
-down](production.md#when-the-receiver-is-down) says what that means in an
-outage.
+## Advanced
 
-## Intervals and timeouts
+### What a scrape becomes
 
-| What | Setting | Default |
-| ---- | ------- | ------- |
-| how often a collector collects | [`interval`](configuration.md#metricscollectorsnameinterval) | 15 s |
-| how long a collection may take | [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) | 5 s for `unix` and `internal`, 15 s for `prometheus` |
-| how long a scrape may take | [`scrape-timeout`](configuration.md#metricscollectorsnamescrape-timeout) | 10 s |
-| how long a request to the receiver may take | [`timeout`](configuration.md#metricsforwardersnametimeout) | 30 s |
-| the first and the longest wait after a failed request | [`backoff-initial`](configuration.md#metricsforwardersnamebackoff-initial), [`backoff-max`](configuration.md#metricsforwardersnamebackoff-max) | 1 s, 5 min |
-| how long an ended collection waits for others that run at the same time | none | 1 s from its start |
+- Counters stay counters and gauges stay gauges. A sample without a type
+  goes on as a counter.
+- A histogram goes on as counters: `<name>_bucket` for each of its buckets,
+  with the bucket's upper bound in the label `le`, `<name>_sum` and
+  `<name>_count`.
+- A summary goes on as a gauge `<name>` for each of its quantiles, with the
+  quantile in the label `quantile`, and as the counters `<name>_sum` and
+  `<name>_count`.
+- The `le` of a histogram and the `quantile` of a summary are written as
+  plain decimal numbers, in the shortest form and without an exponent:
+  `le="1e+06"` goes on as `le="1000000"`. The last bucket of a histogram has
+  `le="+Inf"`. A bucket or a quantile that the endpoint doesn't declare as
+  such, in a `# TYPE` line, keeps its label as the endpoint writes it.
+- A sample goes on only if its name consists of ASCII letters, digits and
+  underscores and doesn't start with a digit. One whose name has a colon, as
+  the recording rules of Prometheus name them, is left out.
+- A sample keeps the time that the endpoint gives it, and otherwise gets
+  the time of the scrape.
 
-A shorter interval gives more samples, and fills the buffer of a forwarder
-sooner while the receiver is down.
+### Metrics in OTLP
+
+A counter goes out as a monotonic, cumulative sum and a gauge as a gauge,
+each value a floating-point number. The labels of a metric are the
+attributes of its data point, and the resource has the forwarder's
+[resource attributes](#resource-attributes) and nothing else.
