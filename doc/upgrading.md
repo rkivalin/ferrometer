@@ -59,6 +59,11 @@ An upgrade from `1.109` or older:
   version and correct the URL that it names. If it names none, correct the
   token: `config-check` doesn't look into it, and `ferrometer run` of the new
   version stops at it.
+- **Two log shippers with the same `cursor-file` are refused**, and so are
+  two that leave it out, as they have the same default. Give each shipper a
+  [`cursor-file`](configuration.md#logsshippersnamesourcecursor-file) of its
+  own, until `ferrometer config-check` of the new version passes. A shipper
+  that gets a new file begins at the end of the journal.
 
 ### After 1.98
 

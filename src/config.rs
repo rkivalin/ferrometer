@@ -1229,10 +1229,16 @@ fn validate_backoff(ctx: &str, initial: &DurationSetting, max: &DurationSetting)
 impl Config {
     /// Load + validate + resolve placeholders. Used by `run`.
     pub fn load(path: &Path) -> Result<Self> {
-        let mut config = Self::load_unresolved(path)?;
-        let instance_name = config.instance.name.clone();
-        config.replace_placeholders(&|text| expand_placeholders(text, &instance_name))?;
-        Ok(config)
+        Self::load_unresolved(path)?.resolve()
+    }
+
+    /// The configuration with what its placeholders stand for. Two texts can
+    /// give one path, so the cursor files are compared again.
+    fn resolve(mut self) -> Result<Self> {
+        let instance_name = self.instance.name.clone();
+        self.replace_placeholders(&|text| expand_placeholders(text, &instance_name))?;
+        self.validate_cursor_files()?;
+        Ok(self)
     }
 
     /// Load + validate only, without resolving placeholders, whose syntax
@@ -1389,6 +1395,25 @@ impl Config {
             }
         }
 
+        self.validate_cursor_files()
+    }
+
+    /// Refuses two shippers with one cursor file, in which each would
+    /// overwrite the place of the other.
+    fn validate_cursor_files(&self) -> Result<()> {
+        let mut shippers: Vec<_> = self.logs.shippers.iter().collect();
+        shippers.sort_by_key(|(name, _)| *name);
+        let mut names = HashMap::new();
+        for (name, shipper) in shippers {
+            let LogSourceConfig::Journald(source) = &shipper.source;
+            if let Some(other) = names.insert(&source.cursor_file, name) {
+                return Err(Error::Config(format!(
+                    "shippers {other} and {name} have the same cursor-file, {}: each needs one of \
+                     its own",
+                    source.cursor_file.display()
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -2028,15 +2053,13 @@ endpoint = "http://127.0.0.1:3100"
             );
             let journald = "type = \"journald\"\n";
             let text = text.replacen(journald, &format!("{journald}cursor-file = \"/c\"\n"), 1);
-            let mut config = Config::parse(&text).unwrap();
+            let config = Config::parse(&text).unwrap();
             assert_eq!(
                 static_labels(&config, table)["host"],
                 "${instance.name}",
                 "[{table}] as config-check reads it"
             );
-            config
-                .replace_placeholders(&|text| expand_placeholders(text, "myhost"))
-                .unwrap();
+            let config = config.resolve().unwrap();
             let labels = static_labels(&config, table);
             assert_eq!(labels["host"], "myhost", "[{table}] as run reads it");
             assert_eq!(labels["job"], "on myhost", "[{table}] as run reads it");
@@ -2051,16 +2074,13 @@ endpoint = "http://127.0.0.1:3100"
             "metrics.forwarders.local",
             "bearer-token = \"${env:FERROMETER_TEST_UNSET} ${version}\"",
         );
-        let mut config = Config::parse(&text).unwrap();
+        let config = Config::parse(&text).unwrap();
         let ForwarderConfig::Otlphttp(local) = &config.metrics.forwarders["local"];
         assert_eq!(
             local.auth.bearer_token.as_deref(),
             Some("${env:FERROMETER_TEST_UNSET} ${version}")
         );
-        let err = config
-            .replace_placeholders(&|text| expand_placeholders(text, "myhost"))
-            .unwrap_err()
-            .to_string();
+        let err = config.resolve().unwrap_err().to_string();
         assert_eq!(
             err,
             "config error: forwarder local: bearer-token: ${env:FERROMETER_TEST_UNSET} \
@@ -2171,6 +2191,66 @@ endpoint = "http://127.0.0.1:3100"
         ] {
             assert_taken(source, settings);
         }
+    }
+
+    /// `LEAST` with a second shipper, `copy`, and the settings of the source
+    /// of each.
+    fn with_two_shippers(journal: &str, copy: &str) -> String {
+        let text = with("logs.shippers.journal.source", journal);
+        format!(
+            "{text}\n[logs.shippers.copy.source]\ntype = \"journald\"\n{copy}\n\
+             [logs.shippers.copy.sink]\ntype = \"loki\"\nendpoint = \"http://127.0.0.1:3101\"\n"
+        )
+    }
+
+    #[test]
+    fn refuses_two_shippers_with_one_cursor_file() {
+        let refused = |path: &str| {
+            Some(format!(
+                "config error: shippers copy and journal have the same cursor-file, {path}: each \
+                 needs one of its own"
+            ))
+        };
+        let default = "${env:STATE_DIRECTORY}/journal.cursor";
+        let written_out = format!("cursor-file = \"{default}\"");
+        for (journal, copy, path) in [
+            ("", "", default),
+            ("", written_out.as_str(), default),
+            (
+                "cursor-file = \"/c/a.cursor\"",
+                "cursor-file = \"/c/a.cursor\"",
+                "/c/a.cursor",
+            ),
+        ] {
+            let err = Config::parse(&with_two_shippers(journal, copy)).err();
+            assert_eq!(
+                err.map(|err| err.to_string()),
+                refused(path),
+                "cursor files of `{journal}` and `{copy}`"
+            );
+        }
+
+        let text = with_two_shippers(
+            "cursor-file = \"/c/${instance.name}\"",
+            "cursor-file = \"/c/myhost\"",
+        );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(
+            config.resolve().err().map(|err| err.to_string()),
+            refused("/c/myhost"),
+            "once the placeholders are replaced"
+        );
+    }
+
+    #[test]
+    fn takes_two_shippers_with_a_cursor_file_each() {
+        let own = "cursor-file = \"${env:STATE_DIRECTORY}/copy.cursor\"";
+        Config::parse(&with_two_shippers("", own)).unwrap();
+        let text = with_two_shippers(
+            "cursor-file = \"/c/${instance.name}\"",
+            "cursor-file = \"/c/${version}\"",
+        );
+        Config::parse(&text).unwrap().resolve().unwrap();
     }
 
     #[test]
