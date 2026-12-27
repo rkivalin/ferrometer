@@ -61,3 +61,62 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The text of `error` with the texts of its sources after it, from the
+/// outermost to the first cause. A text that another one contains is left
+/// out.
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    feature = "collector-prometheus",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+pub fn with_sources(error: &dyn std::error::Error) -> String {
+    let mut texts: Vec<String> = Vec::new();
+    for error in std::iter::successors(Some(error), |error| error.source()) {
+        let text = error.to_string();
+        if !texts.iter().any(|earlier| earlier.contains(&text)) {
+            texts.retain(|earlier| !text.contains(earlier));
+            texts.push(text);
+        }
+    }
+    texts.join(": ")
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "forwarder-otlphttp",
+        feature = "collector-prometheus",
+        all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+    )
+))]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("{text}")]
+    struct Layer {
+        text: &'static str,
+        source: Option<Box<Layer>>,
+    }
+
+    #[test]
+    fn gives_each_source_of_an_error_once() {
+        for (texts, expected) in [
+            (&["refused"][..], "refused"),
+            (
+                &["sending", "connecting", "refused"],
+                "sending: connecting: refused",
+            ),
+            (&["sending: refused", "refused"], "sending: refused"),
+            (&["sending", "sending: refused"], "sending: refused"),
+            (&["sending", "refused", "refused"], "sending: refused"),
+        ] {
+            let error = texts
+                .iter()
+                .rev()
+                .fold(None, |source, text| Some(Box::new(Layer { text, source })));
+            assert_eq!(with_sources(&*error.unwrap()), expected, "{texts:?}");
+        }
+    }
+}

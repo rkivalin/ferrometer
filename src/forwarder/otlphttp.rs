@@ -14,7 +14,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::auth;
 use crate::config::{Compression, OtlphttpForwarderConfig};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, with_sources};
 use crate::forwarder::Forwarder;
 use crate::http;
 use crate::proto::opentelemetry::proto::{
@@ -75,7 +75,10 @@ impl OtlphttpForwarder {
             // A redirect can turn the request into a GET without its body.
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| Error::Forwarder(format!("failed to create HTTP client: {e}")))?;
+            .map_err(|e| {
+                let e = with_sources(&e);
+                Error::Forwarder(format!("failed to create HTTP client: {e}"))
+            })?;
 
         // Values are already placeholder-expanded at config load time.
         let resource_attributes: Arc<Vec<KeyValue>> = Arc::new(
@@ -203,7 +206,7 @@ impl OtlphttpForwarder {
             }
             Err(e) => {
                 self.requeue(popped);
-                Err(e.to_string())
+                Err(with_sources(&e))
             }
         }
     }
@@ -548,6 +551,25 @@ mod tests {
         assert!(
             error.starts_with("HTTP 502 Bad Gateway: <html> <h1>502 Bad Gateway</h1> xxx"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn logs_why_a_request_fails() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let log = logged(|| {
+            block_on(async {
+                let forwarder = forwarder(&endpoint, "").await;
+                forwarder.submit(batches(1).remove(0));
+                let _ = tokio::time::timeout(Duration::from_secs(1), forwarder.run()).await;
+            });
+        });
+        let failed = log.lines().find(|line| line.contains("forward failed"));
+        assert!(
+            failed.is_some_and(|line| line.contains("Connection refused (os error 111)")),
+            "no failure that names the refusal:\n{log}"
         );
     }
 }

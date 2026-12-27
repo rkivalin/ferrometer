@@ -9,7 +9,7 @@ use crate::collector::Collector;
 use crate::collector::families::{SCRAPE_DURATION_SECONDS, SCRAPE_SAMPLES_SCRAPED, UP};
 use crate::collector::label_cache::LabelCache;
 use crate::config::PrometheusCollectorConfig;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, with_sources};
 use crate::http;
 use crate::signal::{Labels, Metric, MetricType};
 use crate::tls;
@@ -38,7 +38,10 @@ impl PrometheusScraper {
         let client = builder
             .timeout(*config.scrape_timeout)
             .build()
-            .map_err(|e| Error::Collector(format!("failed to create HTTP client: {e}")))?;
+            .map_err(|e| {
+                let e = with_sources(&e);
+                Error::Collector(format!("failed to create HTTP client: {e}"))
+            })?;
 
         // Base labels come purely from user config. Nothing is auto-injected
         // — instance/host identity lives in the forwarder's resource
@@ -76,7 +79,7 @@ impl PrometheusScraper {
         let resp = req
             .send()
             .await
-            .map_err(|e| Error::Collector(format!("scrape {}: {e}", self.url)))?;
+            .map_err(|e| Error::Collector(format!("scrape {}: {}", self.url, with_sources(&e))))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(Error::Collector(format!(
@@ -84,9 +87,13 @@ impl PrometheusScraper {
                 self.url
             )));
         }
-        resp.text()
-            .await
-            .map_err(|e| Error::Collector(format!("scrape {}: body read: {e}", self.url)))
+        resp.text().await.map_err(|e| {
+            Error::Collector(format!(
+                "scrape {}: body read: {}",
+                self.url,
+                with_sources(&e)
+            ))
+        })
     }
 }
 
@@ -317,6 +324,27 @@ mod tests {
         });
         let body = scraper(&endpoint).await.scrape().await;
         assert_eq!(body.map_err(|e| e.to_string()), Ok("demo_up 1\n".into()));
+    }
+
+    /// The endpoint closes the connection before its answer, and then in the
+    /// middle of the body.
+    #[tokio::test]
+    async fn says_why_a_scrape_fails() {
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            requests += 1;
+            if requests == 2 {
+                request.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\ndemo_up 1\n");
+            }
+        });
+        let scraper = scraper(&endpoint).await;
+        for reason in [
+            "connection closed before message completed",
+            "end of file before message length reached",
+        ] {
+            let error = scraper.scrape().await.unwrap_err().to_string();
+            assert!(error.contains(reason), "no `{reason}` in: {error}");
+        }
     }
 
     #[tokio::test]

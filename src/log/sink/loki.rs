@@ -6,7 +6,7 @@ use prost::Message as _;
 
 use crate::auth;
 use crate::config::LokiSinkConfig;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, with_sources};
 use crate::http;
 use crate::log::sink::Sink;
 use crate::log::source::LogEntry;
@@ -78,7 +78,10 @@ impl LokiSink {
             // A redirect can turn the request into a GET without its body.
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| Error::Sink(format!("failed to create HTTP client: {e}")))?;
+            .map_err(|e| {
+                let e = with_sources(&e);
+                Error::Sink(format!("failed to create HTTP client: {e}"))
+            })?;
 
         Ok(Self {
             name: name.to_string(),
@@ -189,7 +192,10 @@ impl Sink for LokiSink {
             req = req.header("Authorization", auth);
         }
 
-        let resp = req.send().await.map_err(|e| Error::Sink(e.to_string()))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| Error::Sink(with_sources(&e)))?;
         let status = resp.status();
         if status.is_success() {
             tracing::debug!(

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::config::TlsConfig;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, with_sources};
 
 /// Apply TLS settings from `cfg` to `builder` and return the updated
 /// builder. Reads cert/key/CA files from disk; missing files surface as
@@ -14,8 +14,9 @@ pub async fn configure(
         let pem = read_pem(ca_path).await?;
         for cert in reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| {
             Error::Config(format!(
-                "ca-cert-file {}: parse failed: {e}",
-                ca_path.display()
+                "ca-cert-file {}: parse failed: {}",
+                ca_path.display(),
+                with_sources(&e)
             ))
         })? {
             builder = builder.add_root_certificate(cert);
@@ -42,8 +43,9 @@ pub async fn configure(
 
         let identity = reqwest::Identity::from_pem(&identity_pem).map_err(|e| {
             Error::Config(format!(
-                "client-cert-file {}: identity build failed (key missing or invalid?): {e}",
-                cert_path.display()
+                "client-cert-file {}: identity build failed (key missing or invalid?): {}",
+                cert_path.display(),
+                with_sources(&e)
             ))
         })?;
         builder = builder.identity(identity);
@@ -57,4 +59,40 @@ async fn read_pem(path: &Path) -> Result<Vec<u8>> {
         path: path.to_path_buf(),
         source: e,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn says_why_it_refuses_a_certificate() {
+        let path = std::env::temp_dir().join(format!("ferrometer-tls-test-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let authority = TlsConfig {
+            ca_cert_file: Some(path.clone()),
+            ..Default::default()
+        };
+        let client = TlsConfig {
+            client_cert_file: Some(path.clone()),
+            ..Default::default()
+        };
+        let mut errors = Vec::new();
+        for config in [authority, client] {
+            let configured = configure(reqwest::Client::builder(), &config).await;
+            errors.push(configured.unwrap_err().to_string());
+        }
+        std::fs::remove_file(&path).unwrap();
+
+        for (error, reason) in errors.iter().zip([
+            "builder error: invalid certificate encoding",
+            "builder error: unexpected error: Invalid identity PEM file",
+        ]) {
+            assert!(error.ends_with(reason), "no `{reason}` in: {error}");
+        }
+    }
 }
