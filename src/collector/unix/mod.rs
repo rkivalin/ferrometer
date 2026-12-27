@@ -29,6 +29,7 @@ pub struct UnixCollector {
     fs_mount_filter: Regex,
     fs_type_filter: Regex,
     fs_dedupe_devices: bool,
+    fs_calls: filesystem::StatvfsCalls,
     hwmon_filter: Regex,
     cache: LabelCache,
 }
@@ -56,6 +57,7 @@ impl UnixCollector {
                 crate::error::Error::Config(format!("invalid filesystem-fs-types regex: {e}"))
             })?,
             fs_dedupe_devices: config.filesystem_dedupe_devices,
+            fs_calls: filesystem::StatvfsCalls::new(name),
             hwmon_filter: Regex::new(&config.hwmon_chips).map_err(|e| {
                 crate::error::Error::Config(format!("invalid hwmon-chips regex: {e}"))
             })?,
@@ -76,6 +78,7 @@ impl Collector for UnixCollector {
                 "filesystem" => {
                     filesystem::collect(
                         &mut self.cache,
+                        &mut self.fs_calls,
                         &self.fs_mount_filter,
                         &self.fs_type_filter,
                         self.fs_dedupe_devices,

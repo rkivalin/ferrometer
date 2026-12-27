@@ -145,8 +145,8 @@ A device that is mounted several times, as with bind mounts, is reported
 once, at the mount of its root, unless
 [`filesystem-dedupe-devices`](configuration.md#metricscollectorsnamefilesystem-dedupe-devices)
 is `false`. A filesystem whose `statvfs` fails is left out. Network
-filesystems are reported too, and one whose server doesn't answer can hold
-the collection up until `max-runtime` ends it.
+filesystems are reported too, and one whose server stops answering is left
+out until it answers again.
 
 ### md
 

@@ -284,7 +284,8 @@ lines to watch:
 | `journald: cursor write has not ended, …` | `warn` | See why the disk of the cursor file doesn't answer. The shipper ships nothing until it does. `journald: cursor write has ended` at `info` says that it is over. |
 | `journald: saved cursor is no longer in the journal, …` | `warn` | The entries that the journal removed before they were shipped are lost. Raise its limits in `journald.conf` to cover a longer stop or outage. If the line comes after each reboot, keep the journal on the disk with `Storage=persistent` there, and restart ferrometer once it is. |
 | `collect failed` | `warn` | The system collector gave nothing that time. If the line keeps coming, leave the sub-collector that `error` names out of [`collectors`](configuration.md#metricscollectorsnamecollectors). |
-| `collector exceeded max_runtime, aborted` | `warn` | The collector gave nothing that time. Look for a network filesystem whose server doesn't answer, and take only the types of the local ones with [`filesystem-fs-types`](configuration.md#metricscollectorsnamefilesystem-fs-types). |
+| `collector exceeded max_runtime, aborted` | `warn` | The collector gave nothing that time. If the line keeps coming, look for a network filesystem that is slow to answer, and take only the types of the local ones with [`filesystem-fs-types`](configuration.md#metricscollectorsnamefilesystem-fs-types). |
+| `filesystem doesn't answer, left out until it does` | `warn` | Look at the server of the filesystem that `mountpoint` names, whose metrics are missing until it answers. `filesystem answers again` at `info` says that it is over. |
 | `scrape target down` | `warn` | Look at the endpoint. `scrape target recovered` at `info` says that it answers again. |
 
 ## Advanced
