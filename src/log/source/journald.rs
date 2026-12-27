@@ -20,6 +20,10 @@ use crate::log::source::{Batch, Cursor, LogEntry, Source};
 /// Under load every ack retries it anyway.
 const CURSOR_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How long a cursor write takes before a line of the log says that the
+/// shipper waits for it.
+const CURSOR_WRITE_PATIENCE: Duration = Duration::from_secs(10);
+
 /// Thin wrapper around a raw fd that implements AsRawFd but has no Drop,
 /// so tokio's AsyncFd does not close the fd when the Source is dropped —
 /// the fd is owned by the Journal and libsystemd closes it on Journal drop.
@@ -393,7 +397,17 @@ struct CursorFile {
     dirty: bool,
     /// The write that `persist` waits for. It is still here after a
     /// `persist` that was dropped before its end, and may still be running.
-    writing: Option<oneshot::Receiver<Result<()>>>,
+    writing: Option<CursorWrite>,
+    /// `CURSOR_WRITE_PATIENCE`, but for the tests.
+    patience: Duration,
+}
+
+/// A write of the cursor file that has been started.
+struct CursorWrite {
+    result: oneshot::Receiver<Result<()>>,
+    /// When to warn that the write hasn't ended.
+    overdue_at: Instant,
+    warned: bool,
 }
 
 impl CursorFile {
@@ -402,6 +416,7 @@ impl CursorFile {
             path,
             dirty: false,
             writing: None,
+            patience: CURSOR_WRITE_PATIENCE,
         }
     }
 
@@ -415,23 +430,21 @@ impl CursorFile {
     /// write. One write runs at a time, as they share the temporary file:
     /// what a dropped call has left running ends first.
     async fn persist(&mut self, source: &str, cursor: &str) {
-        if let Some(writing) = &mut self.writing {
-            let _ = writing.await;
-        }
-        self.writing = None;
-        let failed = |source| Error::FileWrite {
-            path: self.path.clone(),
-            source,
-        };
+        let _ = self.finish_write(source).await;
         let result = match start_write(self.path.clone(), cursor.to_string()) {
-            Ok(writing) => self
-                .writing
-                .insert(writing)
-                .await
-                .unwrap_or_else(|_| Err(failed(std::io::Error::other("the write panicked")))),
-            Err(e) => Err(failed(e)),
+            Ok(result) => {
+                self.writing = Some(CursorWrite {
+                    result,
+                    overdue_at: Instant::now() + self.patience,
+                    warned: false,
+                });
+                self.finish_write(source).await
+            }
+            Err(e) => Err(Error::FileWrite {
+                path: self.path.clone(),
+                source: e,
+            }),
         };
-        self.writing = None;
         match result {
             Ok(()) => {
                 if self.dirty {
@@ -458,6 +471,44 @@ impl CursorFile {
                 self.dirty = true;
             }
         }
+    }
+
+    /// Wait for the write that has been started, if there is one, however
+    /// long it takes, and give its result. It is warned about once if it
+    /// takes longer than `patience`, and its end is logged then.
+    async fn finish_write(&mut self, source: &str) -> Result<()> {
+        let Some(writing) = &mut self.writing else {
+            return Ok(());
+        };
+        let ended = loop {
+            tokio::select! {
+                biased;
+                ended = &mut writing.result => break ended,
+                _ = tokio::time::sleep_until(writing.overdue_at), if !writing.warned => {
+                    tracing::warn!(
+                        source,
+                        path = %self.path.display(),
+                        "journald: cursor write has not ended, the shipper waits for it and \
+                         ships nothing meanwhile"
+                    );
+                    writing.warned = true;
+                }
+            }
+        };
+        if writing.warned {
+            tracing::info!(
+                source,
+                path = %self.path.display(),
+                "journald: cursor write has ended"
+            );
+        }
+        self.writing = None;
+        ended.unwrap_or_else(|_| {
+            Err(Error::FileWrite {
+                path: self.path.clone(),
+                source: std::io::Error::other("the write panicked"),
+            })
+        })
     }
 
     /// Whether the file may be older than the in-memory cursor.
@@ -758,6 +809,51 @@ mod tests {
         assert_eq!(
             read_saved_cursor("test", &saved.0).unwrap().as_deref(),
             Some("c3")
+        );
+    }
+
+    #[test]
+    fn cursor_write_that_takes_long_is_logged_once_with_its_end() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let saved = TestCursorFile::new("overdue", None);
+        let mut file = CursorFile::new(saved.0.clone());
+        let log = logged(|| {
+            runtime.block_on(async {
+                let write = HangingWrite::new(&saved.0);
+                file.patience = Duration::from_millis(50);
+                assert!(
+                    hangs(file.persist("test", "c1")).await,
+                    "the shipper went on before the write ended"
+                );
+                file.patience = CURSOR_WRITE_PATIENCE;
+                write.mend();
+                assert!(
+                    hangs(file.persist("test", "c2")).await,
+                    "a second write ran beside the one that hangs"
+                );
+                drop(write);
+                file.persist("test", "c3").await;
+            });
+        });
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("journald: cursor write has"))
+            .collect();
+        let target = "ferrometer::log::source::journald";
+        let fields = format!("source=\"test\" path={}", saved.0.display());
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "<4>{target}: journald: cursor write has not ended, the shipper waits for it \
+                     and ships nothing meanwhile {fields}"
+                ),
+                format!("<6>{target}: journald: cursor write has ended {fields}"),
+            ],
+            "the log: {log}"
         );
     }
 

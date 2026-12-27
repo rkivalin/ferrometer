@@ -1761,7 +1761,7 @@
       "type": "gauge"
     },
     {
-      "help": "The age of the oldest entry that the log shipper has read and its sink hasn't taken, in seconds, `0` when there is none.",
+      "help": "The age of the oldest entry that the log shipper has read and its sink hasn't taken, or whose place in the journal is still being saved, in seconds, `0` when there is none.",
       "labels": [
         "shipper"
       ],

@@ -273,7 +273,7 @@ families! {
     INTERNAL, all(),
     FERROMETER_LOG_SHIPPER_LAG_SECONDS: Gauge "ferrometer_log_shipper_lag_seconds" ["shipper"]
         "The age of the oldest entry that the log shipper has read and its sink hasn't taken, \
-         in seconds, `0` when there is none.",
+         or whose place in the journal is still being saved, in seconds, `0` when there is none.",
 }
 
 /// The families of each sub-collector of the system collector, by its name

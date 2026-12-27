@@ -311,7 +311,7 @@ It gives one metric:
 
 | Metric | Type | Labels | What |
 | ------ | ---- | ------ | ---- |
-| `ferrometer_log_shipper_lag_seconds` | gauge | `shipper` | the age of the oldest entry that the log shipper has read and Loki hasn't taken, `0` when there is none |
+| `ferrometer_log_shipper_lag_seconds` | gauge | `shipper` | the age of the oldest entry that the log shipper has read and Loki hasn't taken, or whose place in the journal is still being saved, `0` when there is none |
 
 There is a series for each [log shipper](logs.md), with the name of its
 table in `shipper`. While Loki is down, never answers, or keeps refusing the

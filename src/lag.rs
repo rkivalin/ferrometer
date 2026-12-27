@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub type ShipperLags = BTreeMap<String, Lag>;
 
 /// How far behind a log shipper is. The shipper tells it which entry is the
-/// oldest that it still has to deliver, and its clones, which share it, give
-/// the age of that entry. Neither side ever waits for the other.
+/// oldest that it isn't done with, and its clones, which share it, give the
+/// age of that entry. Neither side ever waits for the other.
 #[derive(Debug, Clone)]
 pub struct Lag(Arc<AtomicU64>);
 

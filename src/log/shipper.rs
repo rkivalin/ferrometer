@@ -61,7 +61,7 @@ pub struct Shipper {
 
 impl Shipper {
     /// `lag` gets the time of the oldest entry of the batch in hand that
-    /// the sink hasn't taken.
+    /// the sink hasn't taken. It keeps the last one until the batch is acked.
     pub fn new(
         source: Box<dyn Source>,
         sink: Box<dyn Sink>,
@@ -282,7 +282,6 @@ impl Shipper {
     /// batch comes back from `peek_batch` with nothing left to send (unless
     /// it was topped up), and only the ack is retried.
     async fn finish_batch(&mut self, batch: &Batch, progress: &mut Progress) {
-        self.lag.clear();
         if let Err(e) = self.source.ack(&batch.end_cursor).await {
             let backoff = self.backoff.fail();
             tracing::warn!(
@@ -294,6 +293,7 @@ impl Shipper {
             );
             return;
         }
+        self.lag.clear();
         if progress.splits > 0 || progress.dropped > 0 || progress.rejected > 0 {
             tracing::info!(
                 source = self.source.name(),
@@ -994,7 +994,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_lag_is_that_of_the_entries_that_the_sink_has_not_taken() {
+    async fn the_lag_is_that_of_the_entries_not_taken_and_lasts_until_the_ack() {
         // The batch in two requests, and a cursor that can't be acked.
         let too_large = Err(Error::SinkPayloadTooLarge("HTTP 413".into()));
         let faults = SourceFaults {
@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(seen.len(), 3);
         assert!(seen[..2].iter().all(|lag| (300.0..400.0).contains(lag)));
         assert!((100.0..200.0).contains(&seen[2]), "{seen:?}");
-        assert_eq!(after, 0.0);
+        assert!((100.0..200.0).contains(&after), "{after} without an ack");
     }
 
     #[tokio::test]
