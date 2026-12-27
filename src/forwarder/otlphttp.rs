@@ -28,8 +28,12 @@ use crate::proto::opentelemetry::proto::{
 use crate::signal::{Metric, MetricType};
 use crate::tls;
 
+/// Metrics that were submitted together. The buffer shares a batch with the
+/// body of the request that carries it, which can outlive the request.
+type Batch = Arc<Vec<Metric>>;
+
 struct BufferState {
-    batches: VecDeque<Vec<Metric>>,
+    batches: VecDeque<Batch>,
     total_metrics: usize,
 }
 
@@ -51,16 +55,6 @@ pub struct OtlphttpForwarder {
     state: Mutex<BufferState>,
     notify: Notify,
     shutdown: AtomicBool,
-}
-
-/// State threaded through the `stream::unfold` closure. Each poll emits one
-/// batch as a self-contained `ExportMetricsServiceRequest` with one
-/// `ResourceMetrics` entry; protobuf wire format concatenates them so the
-/// receiver sees an N-entry list.
-struct EncoderState {
-    popped: Arc<Vec<Vec<Metric>>>,
-    batch_idx: usize,
-    resource_attributes: Arc<Vec<KeyValue>>,
 }
 
 impl OtlphttpForwarder {
@@ -112,7 +106,7 @@ impl OtlphttpForwarder {
     /// Pop batches up to request_max_metrics. First batch is always taken even
     /// if it alone exceeds the cap, to avoid getting stuck. Returns the popped
     /// batches in FIFO order.
-    fn pop_for_send(&self) -> Vec<Vec<Metric>> {
+    fn pop_for_send(&self) -> Vec<Batch> {
         let mut state = self.state.lock().expect("buffer mutex poisoned");
         let mut popped = Vec::new();
         let mut taken = 0usize;
@@ -134,7 +128,7 @@ impl OtlphttpForwarder {
 
     /// Put popped batches back onto the front of the buffer after a failed
     /// send, preserving their original order. Re-enforces the overall cap.
-    fn requeue(&self, popped: Vec<Vec<Metric>>) {
+    fn requeue(&self, popped: Vec<Batch>) {
         let mut state = self.state.lock().expect("buffer mutex poisoned");
         for batch in popped.into_iter().rev() {
             state.total_metrics += batch.len();
@@ -155,36 +149,16 @@ impl OtlphttpForwarder {
         }
         let total: usize = popped.iter().map(|b| b.len()).sum();
 
-        // Share the popped batches with the body stream. The stream holds
-        // one Arc; we keep another so we can reclaim the Vec via try_unwrap
-        // after the send completes and requeue on failure.
-        let popped = Arc::new(popped);
-        let stream_popped = popped.clone();
-
-        // The unfold closure is polled only when reqwest's body sink is ready
-        // for more bytes, so encoding happens inline with network writes.
-        // If the connection fails, the stream is dropped without ever being
-        // polled — zero wasted encoding work.
-        let body_stream = stream::unfold(
-            EncoderState {
-                popped: stream_popped,
-                batch_idx: 0,
-                resource_attributes: self.resource_attributes.clone(),
-            },
-            |mut state| async move {
-                if state.batch_idx >= state.popped.len() {
-                    return None;
-                }
-                // Clone the inner Arc so we can borrow into the Vec while
-                // mutating state's cursor.
-                let batches = state.popped.clone();
-                let batch = &batches[state.batch_idx];
-                let request = build_slice_request(batch, &state.resource_attributes);
-                let bytes = Bytes::from(request.encode_to_vec());
-                state.batch_idx += 1;
-                Some((Ok::<Bytes, std::io::Error>(bytes), state))
-            },
-        );
+        // Each batch is one ExportMetricsServiceRequest with one
+        // ResourceMetrics entry; protobuf wire format concatenates them, so
+        // the receiver sees an N-entry list. A batch is encoded only when
+        // reqwest's body sink is ready for more bytes, so a connection that
+        // fails wastes no encoding work.
+        let resource_attributes = self.resource_attributes.clone();
+        let body_stream = stream::iter(popped.clone().into_iter().map(move |batch| {
+            let request = build_slice_request(&batch, &resource_attributes);
+            Ok::<Bytes, std::io::Error>(Bytes::from(request.encode_to_vec()))
+        }));
 
         let is_gzip = matches!(self.compression, Compression::Gzip);
 
@@ -200,7 +174,7 @@ impl OtlphttpForwarder {
         }
 
         // Wrap the stream in a gzip adapter if compression is enabled. The
-        // adapter chain is entirely lazy: StreamReader pulls from the unfold
+        // adapter chain is entirely lazy: StreamReader pulls from the body
         // stream on demand, GzipEncoder compresses incrementally with
         // dictionary state preserved across chunks, ReaderStream hands
         // compressed bytes back to reqwest as they're produced.
@@ -212,14 +186,9 @@ impl OtlphttpForwarder {
             req.body(reqwest::Body::wrap_stream(body_stream))
         };
 
-        let send_result = req.send().await;
-
-        // reqwest has fully consumed (or dropped) the body stream by now,
-        // so the stream's Arc clone is released.
-        let popped =
-            Arc::try_unwrap(popped).expect("body stream should have released its Arc by now");
-
-        match send_result {
+        // The connection can hold the body, and the batches in it, after this:
+        // when the receiver answers or stops reading before the body's end.
+        match req.send().await {
             Ok(resp) if resp.status().is_success() => {
                 tracing::debug!(forwarder = self.name, metrics = total, "forwarded metrics");
                 Ok(total)
@@ -251,7 +220,7 @@ impl Forwarder for OtlphttpForwarder {
         {
             let mut state = self.state.lock().expect("buffer mutex poisoned");
             state.total_metrics += metrics.len();
-            state.batches.push_back(metrics);
+            state.batches.push_back(Arc::new(metrics));
             while state.total_metrics > self.buffer_max_metrics {
                 let Some(b) = state.batches.pop_front() else {
                     break;
@@ -399,4 +368,138 @@ fn labels_to_attributes(labels: &BTreeMap<String, String>) -> Vec<KeyValue> {
 
 fn system_time_to_nanos(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use async_compression::tokio::bufread::GzipDecoder;
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::journal_log::logged;
+    use crate::signal::Labels;
+    use crate::stand_in;
+
+    /// Longer than any step of a test takes.
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    async fn forwarder(endpoint: &str, settings: &str) -> Arc<OtlphttpForwarder> {
+        let config = format!("endpoint = \"{endpoint}\"\n{settings}");
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        OtlphttpForwarder::new("local", &toml::from_str(&config).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(future)
+    }
+
+    /// Batches that take `bytes` in a request, also when it is compressed.
+    fn batches(bytes: usize) -> Vec<Vec<Metric>> {
+        const LETTERS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        const LABEL: usize = 40_000;
+        let mut random = 1u64;
+        let mut letter = || {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            char::from(LETTERS[(random % 64) as usize])
+        };
+        // A letter has 6 bits of what a byte can hold.
+        let metrics: Vec<Metric> = (0..bytes * 8 / 6 / LABEL + 2)
+            .map(|index| Metric {
+                name: format!("demo_{index}").into(),
+                labels: Arc::new(Labels::from([(
+                    "text".to_string(),
+                    (0..LABEL).map(|_| letter()).collect(),
+                )])),
+                value: index as f64,
+                timestamp: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                metric_type: MetricType::Gauge,
+            })
+            .collect();
+        let (first, second) = metrics.split_at(metrics.len() / 2);
+        vec![first.to_vec(), second.to_vec()]
+    }
+
+    /// Asserts that the forwarder logs a failure with `error`, and sends the
+    /// same metrics again, after a request whose body the receiver never
+    /// reads: it `answers` right after the head, or not at all. The body is
+    /// larger than the buffers of the sockets, so the connection holds the
+    /// rest of it when the request ends.
+    fn assert_sends_an_unread_request_again(answers: bool, error: &str) {
+        let batches = batches(6_000_000);
+        let sent: Vec<ResourceMetrics> = batches
+            .iter()
+            .flat_map(|batch| build_slice_request(batch, &[]).resource_metrics)
+            .collect();
+        for compression in ["gzip", "none"] {
+            let (bodies, mut received) = tokio::sync::mpsc::unbounded_channel();
+            let mut unread = Vec::new();
+            let endpoint = stand_in::serve(move |mut request| {
+                if unread.is_empty() {
+                    if answers {
+                        request.answer("503 Service Unavailable", "", "");
+                    }
+                    unread.push(request);
+                } else if let Some(body) = request.body() {
+                    request.answer("200 OK", "", "");
+                    let _ = bodies.send(body);
+                }
+            });
+            let mut body = Vec::new();
+            let log = logged(|| {
+                block_on(async {
+                    let settings = format!(
+                        "compression = \"{compression}\"\ntimeout = \"{}\"\n\
+                         backoff-initial = \"0s\"",
+                        if answers { "60s" } else { "2s" }
+                    );
+                    let forwarder = forwarder(&endpoint, &settings).await;
+                    for batch in &batches {
+                        forwarder.submit(batch.clone());
+                    }
+                    tokio::select! {
+                        _ = forwarder.run() => panic!("the forwarder ended"),
+                        received = tokio::time::timeout(DEADLINE, received.recv()) => {
+                            body = received.expect("nothing is sent again").unwrap();
+                        }
+                    }
+                });
+            });
+
+            let failed = log.lines().find(|line| line.contains("forward failed"));
+            assert!(
+                failed.is_some_and(|line| line.contains(&format!("error={error}"))),
+                "{compression}: no failure with `{error}`:\n{log}"
+            );
+            if compression == "gzip" {
+                let mut plain = Vec::new();
+                let mut decoder = GzipDecoder::new(&body[..]);
+                block_on(decoder.read_to_end(&mut plain)).unwrap();
+                body = plain;
+            }
+            let request = ExportMetricsServiceRequest::decode(&body[..]).unwrap();
+            assert!(
+                request.resource_metrics == sent,
+                "{compression}: other metrics were sent again"
+            );
+        }
+    }
+
+    #[test]
+    fn sends_again_after_an_answer_that_comes_before_the_end_of_the_body() {
+        assert_sends_an_unread_request_again(true, "HTTP 503 Service Unavailable");
+    }
+
+    #[test]
+    fn sends_again_after_a_receiver_that_stops_reading() {
+        assert_sends_an_unread_request_again(false, "error sending request");
+    }
 }

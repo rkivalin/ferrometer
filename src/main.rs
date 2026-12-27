@@ -28,6 +28,8 @@ mod reference;
 mod reference_data;
 mod shutdown;
 mod signal;
+#[cfg(all(test, feature = "forwarder-otlphttp"))]
+mod stand_in;
 #[cfg(any(
     feature = "forwarder-otlphttp",
     feature = "collector-prometheus",

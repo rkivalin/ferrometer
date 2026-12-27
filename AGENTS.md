@@ -37,7 +37,8 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   is for what a command prints as its result.
   There is no library crate: the tests in `tests/` run the binary.
   `reference.rs` and `reference_data.rs` are built in the tests alone, as
-  [The reference](#the-reference) says.
+  [The reference](#the-reference) says, and so is `stand_in.rs`, a server
+  on `127.0.0.1` for the tests of the HTTP clients.
 - `config.rs` reads the configuration: its tables as types, with their
   defaults and their checks, durations, sizes, and the placeholders
   `${instance.name}`, `${version}`, which is the build's `crate::VERSION`,
@@ -258,7 +259,8 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
 
 - The tests are beside the code, in a `tests` module of its file, and in
   `tests/`. None needs a receiver: the shipper is tested against a source
-  and a sink made up in its tests.
+  and a sink made up in its tests, and the HTTP clients against a server of
+  `stand_in.rs`.
 - Two tests of the journal source read the journal of the host: they
   resume from a cursor of its oldest entry, and of one that has gone from
   it. Where there is no journal to read, such as in a container or in the
