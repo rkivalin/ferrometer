@@ -18,6 +18,8 @@ pub struct PrometheusScraper {
     name: String,
     client: reqwest::Client,
     url: String,
+    /// `url` as the log and the errors have it.
+    log_url: String,
     auth_header: Option<String>,
     cache: LabelCache,
     /// Label set for the synthetic scrape-health metrics (`up`, …): the
@@ -63,6 +65,7 @@ impl PrometheusScraper {
             name: name.to_string(),
             client,
             url: config.url.clone(),
+            log_url: http::url_for_log(&config.url),
             auth_header,
             cache,
             health_labels,
@@ -76,22 +79,25 @@ impl PrometheusScraper {
         if let Some(auth) = &self.auth_header {
             req = req.header("Authorization", auth);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| Error::Collector(format!("scrape {}: {}", self.url, with_sources(&e))))?;
+        let resp = req.send().await.map_err(|e| {
+            Error::Collector(format!(
+                "scrape {}: {}",
+                self.log_url,
+                with_sources(&e.without_url())
+            ))
+        })?;
         let status = resp.status();
         if !status.is_success() {
             return Err(Error::Collector(format!(
                 "scrape {}: HTTP {status}",
-                self.url
+                self.log_url
             )));
         }
         resp.text().await.map_err(|e| {
             Error::Collector(format!(
                 "scrape {}: body read: {}",
-                self.url,
-                with_sources(&e)
+                self.log_url,
+                with_sources(&e.without_url())
             ))
         })
     }
@@ -119,7 +125,7 @@ impl Collector for PrometheusScraper {
                 if self.last_up == Some(false) {
                     tracing::info!(
                         scraper = self.name,
-                        url = self.url,
+                        url = self.log_url,
                         failed_ticks = self.failed_ticks,
                         "scrape target recovered"
                     );
@@ -133,7 +139,7 @@ impl Collector for PrometheusScraper {
                 if self.last_up == Some(false) {
                     tracing::debug!(
                         scraper = self.name,
-                        url = self.url,
+                        url = self.log_url,
                         error = %e,
                         failed_ticks = self.failed_ticks,
                         "scrape still failing"
@@ -141,7 +147,7 @@ impl Collector for PrometheusScraper {
                 } else {
                     tracing::warn!(
                         scraper = self.name,
-                        url = self.url,
+                        url = self.log_url,
                         error = %e,
                         "scrape target down"
                     );
@@ -178,7 +184,7 @@ impl PrometheusScraper {
     fn parse(&mut self, body: &str) -> Result<Vec<Metric>> {
         let lines = body.lines().map(|l| Ok(l.to_string()));
         let scrape = Scrape::parse(lines)
-            .map_err(|e| Error::Collector(format!("parse scrape {}: {e}", self.url)))?;
+            .map_err(|e| Error::Collector(format!("parse scrape {}: {e}", self.log_url)))?;
 
         let mut metrics = Vec::with_capacity(scrape.samples.len() + 3);
         for sample in scrape.samples {
@@ -268,6 +274,7 @@ mod tests {
 
     use super::*;
     use crate::collector::families;
+    use crate::journal_log::logged_by;
     use crate::stand_in;
 
     async fn scraper(url: &str) -> PrometheusScraper {
@@ -310,6 +317,49 @@ mod tests {
         let (_, scrape) = scrape.unwrap();
         families::assert_of_families(&metrics, &scrape);
         families::assert_each_family(&metrics, &scrape);
+    }
+
+    /// The target gets the credentials of its URL, and is down for three
+    /// scrapes, with no answer, with half of one and with an error, before
+    /// it is up.
+    #[test]
+    fn logs_the_url_without_its_credentials() {
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            assert_eq!(
+                request.header("authorization"),
+                Some("Basic c2NyYXBlcjpodW50ZXIy")
+            );
+            requests += 1;
+            match requests {
+                1 => {}
+                2 => request.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\ndemo_up 1\n"),
+                3 => request.answer("503 Service Unavailable", "", ""),
+                _ => request.answer("200 OK", "", "demo_up 1\n"),
+            }
+        });
+        let url = endpoint.replace("http://", "http://scraper:hunter2@") + "/metrics?token=s3cr3t";
+        let log = logged_by(async {
+            let mut scraper = scraper(&url).await;
+            for up in [0.0, 0.0, 0.0, 1.0] {
+                let metrics = scraper.collect().await.unwrap();
+                assert_eq!(metrics.iter().find(|m| &*m.name == "up").unwrap().value, up);
+            }
+        });
+
+        let logged = format!("url=\"{endpoint}/metrics\"");
+        for message in [
+            "scrape target down",
+            "scrape still failing",
+            "scrape target recovered",
+        ] {
+            let line = log.lines().find(|line| line.contains(message));
+            assert!(
+                line.is_some_and(|line| line.contains(&logged)),
+                "no `{message}` with {logged}:\n{log}"
+            );
+        }
+        stand_in::assert_has_no_credentials(&log);
     }
 
     #[tokio::test]

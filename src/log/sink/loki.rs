@@ -20,6 +20,8 @@ pub struct LokiSink {
     name: String,
     client: reqwest::Client,
     endpoint: String,
+    /// `endpoint` as the log has it.
+    log_endpoint: String,
     auth_header: Option<String>,
 }
 
@@ -86,6 +88,7 @@ impl LokiSink {
         Ok(Self {
             name: name.to_string(),
             client,
+            log_endpoint: http::url_for_log(&endpoint),
             endpoint,
             auth_header,
         })
@@ -176,7 +179,7 @@ impl Sink for LokiSink {
         let body = self.build_body(entries)?;
         tracing::debug!(
             sink = self.name,
-            endpoint = self.endpoint,
+            endpoint = self.log_endpoint,
             entries = entries.len(),
             body_bytes = body.len(),
             "loki: POST"
@@ -192,10 +195,10 @@ impl Sink for LokiSink {
             req = req.header("Authorization", auth);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| Error::Sink(with_sources(&e)))?;
+        let resp = req.send().await.map_err(|e| {
+            let error = with_sources(&e.without_url());
+            Error::Sink(format!("POST {}: {error}", self.log_endpoint))
+        })?;
         let status = resp.status();
         if status.is_success() {
             tracing::debug!(
@@ -258,6 +261,7 @@ fn normalize_endpoint(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal_log::logged_by;
     use crate::stand_in;
     use reqwest::StatusCode;
 
@@ -349,5 +353,35 @@ mod tests {
         let body = "grpc: received message larger\nthan max (5242880 vs. 4194304)\n";
         let error = error_of("500 Internal Server Error", body.into()).await;
         assert!(matches!(error, Error::SinkPayloadTooLarge(_)), "{error:?}");
+    }
+
+    /// Loki gives no answer to the first of two pushes.
+    #[test]
+    fn logs_the_endpoint_without_its_credentials() {
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            request.body();
+            requests += 1;
+            if requests == 2 {
+                request.answer("204 No Content", "", "");
+            }
+        });
+        let written = endpoint.replace("http://", "http://shipper:hunter2@") + "?token=s3cr3t";
+        let log = logged_by(async {
+            let sink = sink(&written, "").await;
+            let error = sink.send(&[entry()]).await.unwrap_err();
+            tracing::warn!(error = %error, "log ship failed");
+            sink.send(&[entry()]).await.unwrap();
+        });
+
+        for logged in [
+            format!("loki: POST sink=\"journal\" endpoint=\"{endpoint}/\""),
+            format!(
+                "log ship failed error=log sink error: POST {endpoint}/: error sending request"
+            ),
+        ] {
+            assert!(log.contains(&logged), "no `{logged}` in:\n{log}");
+        }
+        stand_in::assert_has_no_credentials(&log);
     }
 }

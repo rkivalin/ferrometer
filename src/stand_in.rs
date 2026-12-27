@@ -87,3 +87,16 @@ pub fn serve(mut answer: impl FnMut(Request) + Send + 'static) -> String {
     });
     url
 }
+
+/// Asserts that `log`, what a client logs whose URL has the password
+/// `hunter2` in its user information and the token `s3cr3t` in its query,
+/// has neither, and that it has the lines of the client's library.
+pub fn assert_has_no_credentials(log: &str) {
+    assert!(
+        log.contains("starting new connection"),
+        "reqwest's lines are missing:\n{log}"
+    );
+    for secret in ["hunter2", "s3cr3t"] {
+        assert!(!log.contains(secret), "{secret} is in the log:\n{log}");
+    }
+}

@@ -13,6 +13,22 @@ pub fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().pool_idle_timeout(IDLE_TIMEOUT)
 }
 
+/// `url`, a setting, as the log has it: without its user information, its
+/// query and its fragment, as these can hold credentials. What isn't a URL
+/// of `http` or `https` is left out as a whole.
+pub fn url_for_log(url: &str) -> String {
+    let url = reqwest::Url::parse(url).ok();
+    let Some(mut url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) else {
+        return "(not an HTTP URL)".to_string();
+    };
+    // It has a host, so it takes both.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
+}
+
 /// An answer other than 2xx. It is displayed on one line, which ferrometer's
 /// log keeps as one entry.
 #[cfg(any(
@@ -79,6 +95,27 @@ impl std::fmt::Display for ErrorAnswer {
 mod tests {
     use super::*;
     use crate::stand_in::{self, Request};
+
+    #[test]
+    fn leaves_out_of_the_log_what_can_hold_credentials() {
+        for (url, logged) in [
+            (
+                "http://127.0.0.1:9100/metrics",
+                "http://127.0.0.1:9100/metrics",
+            ),
+            (
+                "https://scraper:hunter2@example.com/metrics?token=s3cr3t#s3cr3t",
+                "https://example.com/metrics",
+            ),
+            ("http://hunter2@example.com", "http://example.com/"),
+            ("", "(not an HTTP URL)"),
+            ("example.com/metrics?token=s3cr3t", "(not an HTTP URL)"),
+            ("scraper:hunter2@example.com/metrics", "(not an HTTP URL)"),
+            ("http://scraper:hunt#er2@example.com/", "(not an HTTP URL)"),
+        ] {
+            assert_eq!(url_for_log(url), logged, "{url}");
+        }
+    }
 
     /// What an error displays that `answer` gives.
     async fn error(answer: impl FnMut(Request) + Send + 'static) -> String {

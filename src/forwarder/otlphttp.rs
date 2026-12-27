@@ -42,6 +42,8 @@ pub struct OtlphttpForwarder {
     name: String,
     client: reqwest::Client,
     endpoint: String,
+    /// `endpoint` as the log has it.
+    log_endpoint: String,
     auth_header: Option<String>,
     compression: Compression,
     buffer_max_metrics: usize,
@@ -92,6 +94,7 @@ impl OtlphttpForwarder {
         Ok(Arc::new(Self {
             name: name.to_string(),
             client,
+            log_endpoint: http::url_for_log(&endpoint),
             endpoint,
             auth_header,
             compression: config.compression.clone(),
@@ -206,7 +209,8 @@ impl OtlphttpForwarder {
             }
             Err(e) => {
                 self.requeue(popped);
-                Err(with_sources(&e))
+                let error = with_sources(&e.without_url());
+                Err(format!("POST {}: {error}", self.log_endpoint))
             }
         }
     }
@@ -381,7 +385,7 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
-    use crate::journal_log::logged;
+    use crate::journal_log::logged_by;
     use crate::signal::Labels;
     use crate::stand_in;
 
@@ -394,14 +398,6 @@ mod tests {
         OtlphttpForwarder::new("local", &toml::from_str(&config).unwrap())
             .await
             .unwrap()
-    }
-
-    fn block_on<T>(future: impl Future<Output = T>) -> T {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(future)
     }
 
     /// Batches that take `bytes` in a request, also when it is compressed.
@@ -459,37 +455,35 @@ mod tests {
                 }
             });
             let mut body = Vec::new();
-            let log = logged(|| {
-                block_on(async {
-                    let settings = format!(
-                        "compression = \"{compression}\"\ntimeout = \"{}\"\n\
+            let log = logged_by(async {
+                let settings = format!(
+                    "compression = \"{compression}\"\ntimeout = \"{}\"\n\
                          backoff-initial = \"0s\"",
-                        if answers { "60s" } else { "2s" }
-                    );
-                    let forwarder = forwarder(&endpoint, &settings).await;
-                    for batch in &batches {
-                        forwarder.submit(batch.clone());
+                    if answers { "60s" } else { "2s" }
+                );
+                let forwarder = forwarder(&endpoint, &settings).await;
+                for batch in &batches {
+                    forwarder.submit(batch.clone());
+                }
+                tokio::select! {
+                    _ = forwarder.run() => panic!("the forwarder ended"),
+                    received = tokio::time::timeout(DEADLINE, received.recv()) => {
+                        body = received.expect("nothing is sent again").unwrap();
                     }
-                    tokio::select! {
-                        _ = forwarder.run() => panic!("the forwarder ended"),
-                        received = tokio::time::timeout(DEADLINE, received.recv()) => {
-                            body = received.expect("nothing is sent again").unwrap();
-                        }
-                    }
-                });
+                }
+                if compression == "gzip" {
+                    let mut plain = Vec::new();
+                    let mut decoder = GzipDecoder::new(&body[..]);
+                    decoder.read_to_end(&mut plain).await.unwrap();
+                    body = plain;
+                }
             });
 
             let failed = log.lines().find(|line| line.contains("forward failed"));
             assert!(
-                failed.is_some_and(|line| line.contains(&format!("error={error}"))),
+                failed.is_some_and(|line| line.contains(error)),
                 "{compression}: no failure with `{error}`:\n{log}"
             );
-            if compression == "gzip" {
-                let mut plain = Vec::new();
-                let mut decoder = GzipDecoder::new(&body[..]);
-                block_on(decoder.read_to_end(&mut plain)).unwrap();
-                body = plain;
-            }
             let request = ExportMetricsServiceRequest::decode(&body[..]).unwrap();
             assert!(
                 request.resource_metrics == sent,
@@ -559,17 +553,49 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let log = logged(|| {
-            block_on(async {
-                let forwarder = forwarder(&endpoint, "").await;
-                forwarder.submit(batches(1).remove(0));
-                let _ = tokio::time::timeout(Duration::from_secs(1), forwarder.run()).await;
-            });
+        let log = logged_by(async {
+            let forwarder = forwarder(&endpoint, "").await;
+            forwarder.submit(batches(1).remove(0));
+            let _ = tokio::time::timeout(Duration::from_secs(1), forwarder.run()).await;
         });
         let failed = log.lines().find(|line| line.contains("forward failed"));
         assert!(
             failed.is_some_and(|line| line.contains("Connection refused (os error 111)")),
             "no failure that names the refusal:\n{log}"
         );
+    }
+
+    /// The receiver gives no answer to the first of two requests.
+    #[test]
+    fn logs_the_endpoint_without_its_credentials() {
+        let (taken, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            request.body();
+            requests += 1;
+            if requests == 2 {
+                request.answer("200 OK", "", "");
+                let _ = taken.send(());
+            }
+        });
+        let written = endpoint.replace("http://", "http://pusher:hunter2@") + "?token=s3cr3t";
+        let log = logged_by(async {
+            let forwarder = forwarder(&written, "backoff-initial = \"0s\"").await;
+            forwarder.submit(batches(1).remove(0));
+            tokio::select! {
+                _ = forwarder.run() => panic!("the forwarder ended"),
+                taken = tokio::time::timeout(DEADLINE, received.recv()) => {
+                    taken.expect("nothing is sent again").unwrap();
+                }
+            }
+        });
+
+        let logged = format!("error=POST {endpoint}/: error sending request");
+        let failed = log.lines().find(|line| line.contains("forward failed"));
+        assert!(
+            failed.is_some_and(|line| line.contains(&logged)),
+            "no failure with `{logged}`:\n{log}"
+        );
+        stand_in::assert_has_no_credentials(&log);
     }
 }

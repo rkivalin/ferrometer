@@ -73,8 +73,26 @@ pub fn is_journal(stream: impl AsFd, journal_stream: Option<&OsStr>) -> bool {
     metadata.is_ok_and(|stream| journal_stream == &*format!("{}:{}", stream.dev(), stream.ino()))
 }
 
-/// What `log` logs in the journal's form, with the colors of the subscriber
-/// on, which the form leaves out.
+/// What `future` logs in the journal's form, as `logged` has it.
+#[cfg(all(
+    test,
+    any(
+        feature = "forwarder-otlphttp",
+        feature = "collector-prometheus",
+        all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+    )
+))]
+pub fn logged_by(future: impl Future<Output = ()>) -> String {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    logged(|| runtime.block_on(future))
+}
+
+/// What `log` logs in the journal's form at every level, what the libraries
+/// log among it, with the colors of the subscriber on, which the form leaves
+/// out.
 #[cfg(test)]
 pub fn logged(log: impl FnOnce()) -> String {
     use std::io::{self, Write};
@@ -94,14 +112,14 @@ pub fn logged(log: impl FnOnce()) -> String {
     }
 
     // An event that a test without a subscriber logs first can stay off in
-    // every thread, so they all get one.
+    // every thread, so they all get one. `init` also takes in what a library
+    // logs with the crate `log`.
     static EVERYWHERE: Once = Once::new();
     EVERYWHERE.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
+        tracing_subscriber::fmt()
             .with_max_level(Level::TRACE)
             .with_writer(io::sink)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).unwrap();
+            .init();
     });
 
     let output = Output::default();
