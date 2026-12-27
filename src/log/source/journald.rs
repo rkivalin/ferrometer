@@ -94,7 +94,7 @@ impl JournaldSource {
             path: config.cursor_file.clone(),
             dirty: false,
         };
-        let last_acked = read_saved_cursor(&cursor_file.path)?;
+        let last_acked = read_saved_cursor(name, &cursor_file.path)?;
 
         // Merge config static_labels with any extras passed from main
         // (typically {"instance": <config.instance.name>}). Extras win on
@@ -534,11 +534,16 @@ impl Source for JournaldSource {
     }
 }
 
-fn read_saved_cursor(path: &PathBuf) -> Result<Option<Cursor>> {
+fn read_saved_cursor(source: &str, path: &PathBuf) -> Result<Option<Cursor>> {
     match std::fs::read_to_string(path) {
         Ok(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
+                tracing::warn!(
+                    source,
+                    path = %path.display(),
+                    "journald: cursor file is empty, starting at the end of the journal"
+                );
                 Ok(None)
             } else {
                 Ok(Some(trimmed.to_string()))
@@ -558,6 +563,7 @@ mod tests {
 
     use super::*;
     use crate::config::DurationSetting;
+    use crate::journal_log::logged;
 
     #[test]
     fn failed_cursor_write_leaves_file_behind_until_a_later_write_succeeds() {
@@ -572,7 +578,10 @@ mod tests {
 
         file.persist("test", "c1");
         assert!(!file.dirty);
-        assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c1"));
+        assert_eq!(
+            read_saved_cursor("test", &path).unwrap().as_deref(),
+            Some("c1")
+        );
 
         // A directory where the tmp file goes makes the write fail, standing
         // in for a full disk.
@@ -580,14 +589,40 @@ mod tests {
         std::fs::create_dir(&tmp).unwrap();
         file.persist("test", "c2");
         assert!(file.dirty);
-        assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c1"));
+        assert_eq!(
+            read_saved_cursor("test", &path).unwrap().as_deref(),
+            Some("c1")
+        );
 
         std::fs::remove_dir(&tmp).unwrap();
         file.persist("test", "c3");
         assert!(!file.dirty);
-        assert_eq!(read_saved_cursor(&path).unwrap().as_deref(), Some("c3"));
+        assert_eq!(
+            read_saved_cursor("test", &path).unwrap().as_deref(),
+            Some("c3")
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn empty_cursor_file_is_warned_about_and_a_missing_one_is_not() {
+        for (saved, warned) in [(Some(""), true), (Some("\n"), true), (None, false)] {
+            let file = TestCursorFile::new("empty", saved);
+            let log = logged(|| {
+                assert_eq!(read_saved_cursor("test", &file.0).unwrap(), None);
+            });
+            assert_eq!(
+                log.starts_with("<4>") && log.contains("journald: cursor file is empty"),
+                warned,
+                "the log for a file with {saved:?}: {log:?}"
+            );
+            assert_eq!(
+                log.is_empty(),
+                !warned,
+                "the log for a file with {saved:?}: {log:?}"
+            );
+        }
     }
 
     /// Cursors of the two oldest entries in the journal the source reads, or
@@ -734,7 +769,7 @@ mod tests {
             let file = TestCursorFile::new("restart", saved);
             let end = start_position(&file.0).expect("an entry at the end of the journal");
             assert_eq!(
-                read_saved_cursor(&file.0).unwrap().as_ref(),
+                read_saved_cursor("test", &file.0).unwrap().as_ref(),
                 Some(&end),
                 "the cursor file after a start with {saved:?}"
             );
@@ -758,12 +793,12 @@ mod tests {
         let mut source = source_with(&file.0);
         source.position_to_start().unwrap();
         let end = source.journal.cursor().unwrap();
-        assert_eq!(read_saved_cursor(&file.0).unwrap(), None);
+        assert_eq!(read_saved_cursor("test", &file.0).unwrap(), None);
 
         std::fs::remove_dir(&tmp).unwrap();
         source.close().await;
         assert_eq!(
-            read_saved_cursor(&file.0).unwrap(),
+            read_saved_cursor("test", &file.0).unwrap(),
             Some(end),
             "the cursor file after a write that works again"
         );

@@ -164,5 +164,6 @@ request under what Loki takes: by default, Loki takes gRPC messages of up to
 ### A damaged cursor file
 
 If the cursor file holds something that isn't a cursor, the shipper logs
-`saved cursor not found in journal, seeking to tail` at `warn` and begins at
-the end of the journal. What was logged since the last batch isn't shipped.
+`saved cursor not found in journal, seeking to tail` at `warn`, or that the
+file is empty, and begins at the end of the journal. What was logged since
+the last batch isn't shipped.
