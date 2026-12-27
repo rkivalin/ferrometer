@@ -653,26 +653,34 @@ impl Source for JournaldSource {
 }
 
 fn read_saved_cursor(source: &str, path: &PathBuf) -> Result<Option<Cursor>> {
-    match std::fs::read_to_string(path) {
-        Ok(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                tracing::warn!(
-                    source,
-                    path = %path.display(),
-                    "journald: cursor file is empty, starting at the end of the journal"
-                );
-                Ok(None)
-            } else {
-                Ok(Some(trimmed.to_string()))
-            }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error::FileRead {
+                path: path.clone(),
+                source: e,
+            });
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::FileRead {
-            path: path.clone(),
-            source: e,
-        }),
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        tracing::warn!(
+            source,
+            path = %path.display(),
+            "journald: cursor file is not text, starting at the end of the journal"
+        );
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        tracing::warn!(
+            source,
+            path = %path.display(),
+            "journald: cursor file is empty, starting at the end of the journal"
+        );
+        return Ok(None);
     }
+    Ok(Some(trimmed.to_string()))
 }
 
 #[cfg(test)]
@@ -740,6 +748,29 @@ mod tests {
                 "the log for a file with {saved:?}: {log:?}"
             );
         }
+    }
+
+    #[test]
+    fn cursor_file_that_is_not_text_is_warned_about_and_counts_as_none() {
+        let file = TestCursorFile::new("binary", None);
+        std::fs::write(&file.0, b"s=\xff\xfe").unwrap();
+        let log = logged(|| {
+            assert_eq!(read_saved_cursor("test", &file.0).unwrap(), None);
+        });
+        assert!(
+            log.starts_with("<4>") && log.contains("journald: cursor file is not text"),
+            "the log: {log:?}"
+        );
+    }
+
+    #[test]
+    fn cursor_file_that_cannot_be_read_is_an_error() {
+        let file = TestCursorFile::new("unreadable", None);
+        std::fs::create_dir(&file.0).unwrap();
+        assert!(matches!(
+            read_saved_cursor("test", &file.0),
+            Err(Error::FileRead { .. })
+        ));
     }
 
     /// Makes a write of a cursor file hang, as on a disk that doesn't answer:
