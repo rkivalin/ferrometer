@@ -260,6 +260,7 @@ mod tests {
 
     use super::*;
     use crate::collector::families;
+    use crate::stand_in;
 
     async fn scraper(url: &str) -> PrometheusScraper {
         let config: PrometheusCollectorConfig =
@@ -301,6 +302,20 @@ mod tests {
         let (_, scrape) = scrape.unwrap();
         families::assert_of_families(&metrics, &scrape);
         families::assert_each_family(&metrics, &scrape);
+    }
+
+    #[tokio::test]
+    async fn follows_a_redirect() {
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            requests += 1;
+            match requests {
+                1 => request.answer("302 Found", "Location: /elsewhere\r\n", ""),
+                _ => request.answer("200 OK", "", "demo_up 1\n"),
+            }
+        });
+        let body = scraper(&endpoint).await.scrape().await;
+        assert_eq!(body.map_err(|e| e.to_string()), Ok("demo_up 1\n".into()));
     }
 
     #[tokio::test]

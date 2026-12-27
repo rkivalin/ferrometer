@@ -28,7 +28,15 @@ mod reference;
 mod reference_data;
 mod shutdown;
 mod signal;
-#[cfg(all(test, feature = "forwarder-otlphttp"))]
+#[cfg(all(
+    test,
+    any(
+        feature = "forwarder-otlphttp",
+        feature = "collector-prometheus",
+        all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+    )
+))]
+#[cfg_attr(not(feature = "forwarder-otlphttp"), allow(dead_code))]
 mod stand_in;
 #[cfg(any(
     feature = "forwarder-otlphttp",

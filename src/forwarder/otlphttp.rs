@@ -71,6 +71,8 @@ impl OtlphttpForwarder {
         let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
         let client = builder
             .timeout(*config.timeout)
+            // A redirect can turn the request into a GET without its body.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::Forwarder(format!("failed to create HTTP client: {e}")))?;
 
@@ -501,5 +503,27 @@ mod tests {
     #[test]
     fn sends_again_after_a_receiver_that_stops_reading() {
         assert_sends_an_unread_request_again(false, "error sending request");
+    }
+
+    /// A client that follows a 302 sends a GET, which gets a 200 here.
+    #[tokio::test]
+    async fn keeps_a_batch_that_the_receiver_redirects() {
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            requests += 1;
+            request.body();
+            match requests {
+                1 => request.answer("302 Found", "Location: /elsewhere\r\n", ""),
+                _ => request.answer("200 OK", "", ""),
+            }
+        });
+        let forwarder = forwarder(&endpoint, "").await;
+        forwarder.submit(batches(1).remove(0));
+
+        let error = forwarder.drain_and_send().await.unwrap_err();
+        assert!(error.starts_with("HTTP 302 Found"), "{error}");
+        assert_eq!(forwarder.state.lock().unwrap().total_metrics, 1);
+
+        assert_eq!(forwarder.drain_and_send().await, Ok(1));
     }
 }

@@ -74,6 +74,8 @@ impl LokiSink {
 
         let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
         let client = builder
+            // A redirect can turn the request into a GET without its body.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::Sink(format!("failed to create HTTP client: {e}")))?;
 
@@ -263,7 +265,25 @@ fn normalize_endpoint(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stand_in;
     use reqwest::StatusCode;
+
+    async fn sink(endpoint: &str, settings: &str) -> LokiSink {
+        let config = format!("endpoint = \"{endpoint}\"\n{settings}");
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        LokiSink::new("journal", &toml::from_str(&config).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn entry() -> LogEntry {
+        LogEntry {
+            timestamp: UNIX_EPOCH,
+            labels: BTreeMap::from([("unit".to_string(), "demo.service".to_string())]),
+            metadata: BTreeMap::new(),
+            message: "hello".to_string(),
+        }
+    }
 
     #[test]
     fn body_summary_is_single_line_and_bounded() {
@@ -305,5 +325,25 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "entry too far behind"
         ));
+    }
+
+    /// A client that follows a 302 sends a GET, which gets a 200 here.
+    #[tokio::test]
+    async fn fails_when_loki_redirects() {
+        let mut requests = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            requests += 1;
+            request.body();
+            match requests {
+                1 => request.answer("302 Found", "Location: /elsewhere\r\n", ""),
+                _ => request.answer("200 OK", "", ""),
+            }
+        });
+        let result = sink(&endpoint, "").await.send(&[entry()]).await;
+        let error = result.expect_err("a redirected push counts as delivered");
+        assert!(
+            matches!(&error, Error::Sink(text) if text.starts_with("HTTP 302 Found")),
+            "{error}"
+        );
     }
 }

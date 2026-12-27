@@ -64,6 +64,11 @@ An upgrade from `1.109` or older:
   [`cursor-file`](configuration.md#logsshippersnamesourcecursor-file) of its
   own, until `ferrometer config-check` of the new version passes. A shipper
   that gets a new file begins at the end of the journal.
+- **A forwarder and a log sink no longer follow a redirect.** Where an
+  `endpoint` redirects, such as from `http` to `https`, give it the URL that
+  the redirect leads to before the upgrade. One that is left logs
+  `forward failed` or `log ship failed` with the status, such as `HTTP 308`,
+  and delivers nothing.
 
 ### After 1.98
 
