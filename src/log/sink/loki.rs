@@ -199,10 +199,9 @@ impl Sink for LokiSink {
             );
             Ok(())
         } else {
-            let text = resp.text().await.unwrap_or_default();
-            let text = summarize_body(&text);
-            let msg = format!("HTTP {status}: {text}");
-            if is_payload_too_large(status, &text) {
+            let answer = http::ErrorAnswer::read(resp).await;
+            let msg = answer.to_string();
+            if is_payload_too_large(status, &answer.body) {
                 Err(Error::SinkPayloadTooLarge(msg))
             } else if status == reqwest::StatusCode::BAD_REQUEST {
                 // Loki validates per entry: valid entries are ingested,
@@ -217,19 +216,6 @@ impl Sink for LokiSink {
 
     fn name(&self) -> &str {
         &self.name
-    }
-}
-
-/// Error bodies go into our own log line, which journald splits on
-/// newlines: Loki's end with `\n`, a proxy's 413 is a multi-line HTML page.
-/// Collapse all whitespace runs to one space and cap the length so the
-/// message always stays on one line.
-fn summarize_body(body: &str) -> String {
-    const MAX: usize = 300;
-    let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    match collapsed.char_indices().nth(MAX) {
-        Some((i, _)) => format!("{}…", &collapsed[..i]),
-        None => collapsed,
     }
 }
 
@@ -287,23 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn body_summary_is_single_line_and_bounded() {
-        assert_eq!(
-            summarize_body("rpc error: code = ResourceExhausted\n"),
-            "rpc error: code = ResourceExhausted"
-        );
-        assert_eq!(
-            summarize_body(
-                "<html>\n<head><title>413 Request Entity Too Large</title></head>\n<body>\n</body>\n</html>\n"
-            ),
-            "<html> <head><title>413 Request Entity Too Large</title></head> <body> </body> </html>"
-        );
-        let long = "x".repeat(1000);
-        let summary = summarize_body(&long);
-        assert!(summary.chars().count() <= 301 && summary.ends_with('…'));
-    }
-
-    #[test]
     fn payload_too_large_classification() {
         assert!(is_payload_too_large(StatusCode::PAYLOAD_TOO_LARGE, ""));
         assert!(is_payload_too_large(
@@ -346,5 +315,33 @@ mod tests {
             matches!(&error, Error::Sink(text) if text.starts_with("HTTP 302 Found")),
             "{error}"
         );
+    }
+
+    /// What the sink makes of an answer with `status` and `body`.
+    async fn error_of(status: &'static str, body: String) -> Error {
+        let endpoint = stand_in::serve(move |mut request| {
+            request.body();
+            request.answer(status, "", &body);
+        });
+        let result = sink(&endpoint, "").await.send(&[entry()]).await;
+        result.unwrap_err()
+    }
+
+    /// The error in the log has to say why entries are split and dropped.
+    #[tokio::test]
+    async fn takes_no_words_past_the_start_of_a_page_for_a_limit_of_size() {
+        let page = format!(
+            "<html>\n<!-- {} -->\n/* the logo is too big on a phone */\n</html>\n",
+            "-".repeat(800)
+        );
+        let error = error_of("503 Service Unavailable", page).await;
+        assert!(matches!(error, Error::Sink(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn finds_a_limit_of_size_across_the_end_of_a_line() {
+        let body = "grpc: received message larger\nthan max (5242880 vs. 4194304)\n";
+        let error = error_of("500 Internal Server Error", body.into()).await;
+        assert!(matches!(error, Error::SinkPayloadTooLarge(_)), "{error:?}");
     }
 }

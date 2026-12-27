@@ -274,13 +274,13 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   `received shutdown signal` and `shutdown complete`. It needs
   `collector-unix` and `forwarder-otlphttp`, and is empty without them.
 - `tests/log.rs` runs ferrometer against a receiver of its own on
-  `127.0.0.1` that answers with an error of two lines, with standard error
-  on a socket that `JOURNAL_STREAM` names, on one that it doesn't, on a
-  pipe and on a pseudoterminal, and checks the form of the log and its
-  colors, and that standard output stays empty. It also checks the error
-  that ends ferrometer, on such a socket and on a pipe, that the result of a
-  command goes to standard output, and that a run goes on when nothing reads
-  its log. It needs the same features as `tests/shutdown.rs`.
+  `127.0.0.1` that answers with an error, with standard error on a socket
+  that `JOURNAL_STREAM` names, on one that it doesn't, on a pipe and on a
+  pseudoterminal, and checks the form of the log and its colors, and that
+  standard output stays empty. It also checks the error that ends
+  ferrometer, on such a socket and on a pipe, that the result of a command
+  goes to standard output, and that a run goes on when nothing reads its
+  log. It needs the same features as `tests/shutdown.rs`.
 - The tests of the reference tie `doc/` to the code as far as
   [The reference](#the-reference) says, and no further. A change to a
   setting, a metric or a message of the log is looked for in the rest of

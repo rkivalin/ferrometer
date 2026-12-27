@@ -45,9 +45,15 @@ fn has_the_form_of_the_journal_on_its_stream() {
     assert!(
         output.contains(
             "\n<4>ferrometer::forwarder::otlphttp: forward failed forwarder=\"local\" \
-             error=HTTP 500 Internal Server Error: first line\n<4>second line\n<4> backoff_ms="
+             error=HTTP 500 Internal Server Error: refused for the test backoff_ms="
         ),
-        "a line of `forward failed` lacks its priority:\n{output}"
+        "`forward failed` lacks its priority:\n{output}"
+    );
+    assert!(
+        output.contains(
+            "\n<7>ferrometer::pipeline: collected collector=first line\n<7>second line count="
+        ),
+        "a line of a message of two lines lacks its priority:\n{output}"
     );
     assert!(!output.contains(ESCAPE), "colors in:\n{output}");
 }
@@ -277,7 +283,8 @@ fn directory(name: &str) -> PathBuf {
     dir
 }
 
-/// A configuration in `dir` whose forwarder sends to `receiver`.
+/// A configuration in `dir` whose forwarder sends to `receiver`. Its
+/// collector has a name of two lines, which ferrometer logs as it is.
 fn configuration(dir: &Path, receiver: &TcpListener) -> PathBuf {
     let config = dir.join("config.toml");
     std::fs::write(
@@ -287,7 +294,7 @@ fn configuration(dir: &Path, receiver: &TcpListener) -> PathBuf {
 [instance]
 name = "log-test"
 
-[metrics.collectors.system]
+[metrics.collectors."first line\nsecond line"]
 type = "unix"
 interval = "1s"
 collectors = ["loadavg"]
@@ -320,9 +327,9 @@ fn ferrometer(arguments: &[&str], config: &Path) -> Command {
     command
 }
 
-/// What ferrometer logs to `writer`, the other end of `reader`, until its
-/// forwarder has failed on an answer of several lines. It has to leave its
-/// standard output empty.
+/// What ferrometer logs to `writer`, the other end of `reader`, at `debug`
+/// and above, until its forwarder has failed. It has to leave its standard
+/// output empty.
 fn log_of(
     name: &str,
     mut reader: impl Read + Send + 'static,
@@ -334,7 +341,7 @@ fn log_of(
     let config = configuration(&dir, &receiver);
     std::thread::spawn(move || receiver.incoming().flatten().for_each(refuse));
 
-    let mut command = ferrometer(&["run"], &config);
+    let mut command = ferrometer(&["run", "-v"], &config);
     command
         .envs(environment.iter().copied())
         .stdout(Stdio::piped())
@@ -385,8 +392,7 @@ fn log_of(
     output
 }
 
-/// Answer the request on `stream` with an error of two lines, and a newline
-/// at its end.
+/// Answer the request on `stream` with an error.
 fn refuse(mut stream: TcpStream) {
     let mut request = Vec::new();
     let mut bytes = [0; 4096];
@@ -397,7 +403,7 @@ fn refuse(mut stream: TcpStream) {
             _ => return,
         }
     }
-    let body = "first line\nsecond line\n";
+    let body = "refused for the test";
     let _ = write!(
         stream,
         "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

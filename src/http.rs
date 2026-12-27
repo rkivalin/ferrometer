@@ -12,3 +12,120 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().pool_idle_timeout(IDLE_TIMEOUT)
 }
+
+/// An answer other than 2xx. It is displayed on one line, which ferrometer's
+/// log keeps as one entry.
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+pub struct ErrorAnswer {
+    pub status: reqwest::StatusCode,
+    /// The first 300 characters of the body, with each run of white space
+    /// as one space.
+    pub body: String,
+}
+
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+impl ErrorAnswer {
+    /// Reads no more than the start of the body of `response`.
+    pub async fn read(mut response: reqwest::Response) -> Self {
+        const MAX_BYTES: usize = 4096;
+        const MAX_CHARS: usize = 300;
+        let mut bytes = Vec::new();
+        while bytes.len() < MAX_BYTES
+            && let Ok(Some(chunk)) = response.chunk().await
+        {
+            bytes.extend_from_slice(&chunk);
+        }
+        bytes.truncate(MAX_BYTES);
+        let text = String::from_utf8_lossy(&bytes);
+        let mut body = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some((end, _)) = body.char_indices().nth(MAX_CHARS) {
+            body.truncate(end);
+            body.push('…');
+        }
+        Self {
+            status: response.status(),
+            body,
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+impl std::fmt::Display for ErrorAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "HTTP {}", self.status)?;
+        if !self.body.is_empty() {
+            write!(f, ": {}", self.body)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "forwarder-otlphttp",
+        all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+    )
+))]
+mod tests {
+    use super::*;
+    use crate::stand_in::{self, Request};
+
+    /// What an error displays that `answer` gives.
+    async fn error(answer: impl FnMut(Request) + Send + 'static) -> String {
+        let url = stand_in::serve(answer);
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = client_builder().build().unwrap();
+        let response = client.get(url).send().await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), ErrorAnswer::read(response));
+        let answer = answer.await.expect("it waits for the whole body");
+        answer.to_string()
+    }
+
+    #[tokio::test]
+    async fn gives_the_status_and_the_start_of_the_body_on_one_line() {
+        let long = "é".repeat(1000);
+        let cut = format!("HTTP 502 Bad Gateway: {}…", "é".repeat(300));
+        for (body, expected) in [
+            (
+                "rpc error: code = Unavailable\n",
+                "HTTP 502 Bad Gateway: rpc error: code = Unavailable",
+            ),
+            (
+                "<html>\r\n<title>502</title>\n\n<body>\n</body>\n</html>\n",
+                "HTTP 502 Bad Gateway: <html> <title>502</title> <body> </body> </html>",
+            ),
+            (&long, &cut),
+            ("", "HTTP 502 Bad Gateway"),
+            ("\n", "HTTP 502 Bad Gateway"),
+        ] {
+            let body = body.to_string();
+            let error = error(move |mut request| request.answer("502 Bad Gateway", "", &body));
+            assert_eq!(error.await, expected);
+        }
+    }
+
+    /// The rest of the body never comes.
+    #[tokio::test]
+    async fn reads_no_more_than_the_start_of_the_body_of_an_error() {
+        let mut unfinished = Vec::new();
+        let error = error(move |mut request| {
+            let start = "x".repeat(10_000);
+            request.write(&format!(
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 1000000\r\n\r\n{start}"
+            ));
+            unfinished.push(request);
+        });
+        let expected = format!("HTTP 502 Bad Gateway: {}…", "x".repeat(300));
+        assert_eq!(error.await, expected);
+    }
+}

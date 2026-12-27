@@ -197,10 +197,9 @@ impl OtlphttpForwarder {
                 Ok(total)
             }
             Ok(resp) => {
-                let status = resp.status();
-                let body_text = resp.text().await.unwrap_or_default();
+                let answer = http::ErrorAnswer::read(resp).await;
                 self.requeue(popped);
-                Err(format!("HTTP {status}: {body_text}"))
+                Err(answer.to_string())
             }
             Err(e) => {
                 self.requeue(popped);
@@ -526,5 +525,29 @@ mod tests {
         assert_eq!(forwarder.state.lock().unwrap().total_metrics, 1);
 
         assert_eq!(forwarder.drain_and_send().await, Ok(1));
+    }
+
+    /// The rest of the page never comes.
+    #[tokio::test]
+    async fn fails_with_the_status_and_the_start_of_a_page_on_one_line() {
+        let mut unfinished = Vec::new();
+        let endpoint = stand_in::serve(move |mut request| {
+            request.body();
+            let page = "<html>\n<h1>502 Bad Gateway</h1>\n".to_string() + &"x".repeat(10_000);
+            request.write(&format!(
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 1000000\r\n\r\n{page}"
+            ));
+            unfinished.push(request);
+        });
+        let forwarder = forwarder(&endpoint, "timeout = \"60s\"").await;
+        forwarder.submit(batches(1).remove(0));
+        let error = tokio::time::timeout(Duration::from_secs(10), forwarder.drain_and_send())
+            .await
+            .expect("it waits for the whole page")
+            .unwrap_err();
+        assert!(
+            error.starts_with("HTTP 502 Bad Gateway: <html> <h1>502 Bad Gateway</h1> xxx"),
+            "{error}"
+        );
     }
 }

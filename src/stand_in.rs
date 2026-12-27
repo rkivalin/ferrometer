@@ -61,11 +61,15 @@ impl Request {
     /// answer to a request that is dropped with its body unread.
     pub fn answer(&mut self, status: &str, headers: &str, body: &str) {
         let length = body.len();
-        let _ = write!(
-            self.stream.get_mut(),
+        self.write(&format!(
             "HTTP/1.1 {status}\r\n{headers}Content-Length: {length}\r\n\
              Connection: close\r\n\r\n{body}"
-        );
+        ));
+    }
+
+    /// Writes `text` to the connection as it is.
+    pub fn write(&mut self, text: &str) {
+        let _ = self.stream.get_mut().write_all(text.as_bytes());
     }
 }
 
