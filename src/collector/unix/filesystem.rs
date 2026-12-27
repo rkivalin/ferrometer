@@ -37,6 +37,10 @@ const IGNORED_FS_TYPES: &[&str] = &[
     "autofs",
     "binfmt_misc",
     "overlay",
+    "squashfs",
+    "erofs",
+    "iso9660",
+    "selinuxfs",
 ];
 
 pub async fn collect(
@@ -51,32 +55,8 @@ pub async fn collect(
         .and_then(|p| p.mountinfo())
         .map_err(|e| crate::error::Error::Collector(format!("filesystem: {e}")))?;
 
-    let mut candidates: Vec<MountInfo> = mounts
-        .into_iter()
-        .filter(|m| !IGNORED_FS_TYPES.contains(&m.fs_type.as_str()))
-        .filter(|m| type_filter.is_match(&m.fs_type))
-        .filter(|m| {
-            m.mount_point
-                .to_str()
-                .is_some_and(|s| mount_filter.is_match(s))
-        })
-        .collect();
-
-    if dedupe_devices {
-        let mut by_dev: HashMap<String, MountInfo> = HashMap::new();
-        for m in candidates {
-            match by_dev.get(&m.majmin) {
-                Some(existing) if !is_more_canonical(&m, existing) => {}
-                _ => {
-                    by_dev.insert(m.majmin.clone(), m);
-                }
-            }
-        }
-        candidates = by_dev.into_values().collect();
-    }
-
     let mut metrics = Vec::new();
-    for mount in candidates {
+    for mount in reported_mounts(mounts, mount_filter, type_filter, dedupe_devices) {
         // statvfs can block for extended periods on stale network mounts
         // (NFS, SSHFS, etc). Move it off the async runtime so a single hung
         // mount can't freeze the collector or forwarder tasks.
@@ -115,6 +95,39 @@ pub async fn collect(
     Ok(metrics)
 }
 
+fn reported_mounts(
+    mounts: impl IntoIterator<Item = MountInfo>,
+    mount_filter: &Regex,
+    type_filter: &Regex,
+    dedupe_devices: bool,
+) -> Vec<MountInfo> {
+    let mut candidates: Vec<MountInfo> = mounts
+        .into_iter()
+        .filter(|m| !IGNORED_FS_TYPES.contains(&m.fs_type.as_str()))
+        .filter(|m| type_filter.is_match(&m.fs_type))
+        .filter(|m| {
+            m.mount_point
+                .to_str()
+                .is_some_and(|s| mount_filter.is_match(s))
+        })
+        .collect();
+
+    if dedupe_devices {
+        let mut by_dev: HashMap<String, MountInfo> = HashMap::new();
+        for m in candidates {
+            match by_dev.get(&m.majmin) {
+                Some(existing) if !is_more_canonical(&m, existing) => {}
+                _ => {
+                    by_dev.insert(m.majmin.clone(), m);
+                }
+            }
+        }
+        candidates = by_dev.into_values().collect();
+    }
+
+    candidates
+}
+
 // Among mounts sharing a major:minor, the entry with root="/" is the actual
 // filesystem mount and the others are bind mounts of subtrees. Ties (whole-fs
 // binds, btrfs subvolumes) break by lexicographic mount_point so the choice
@@ -126,5 +139,31 @@ fn is_more_canonical(candidate: &MountInfo, current: &MountInfo) -> bool {
         (true, false) => true,
         (false, true) => false,
         _ => candidate.mount_point < current.mount_point,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reported(mountinfo: &str) -> Vec<MountInfo> {
+        let mounts = mountinfo.lines().map(|l| MountInfo::from_line(l).unwrap());
+        let all = Regex::new("").unwrap();
+        let mut reported = reported_mounts(mounts, &all, &all, true);
+        reported.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+        reported
+    }
+
+    #[test]
+    fn leaves_out_read_only_images_and_selinuxfs() {
+        let reported = reported(
+            "29 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+101 29 7:0 / /snap/core22/1 ro,nodev shared:2 - squashfs /dev/loop0 ro
+102 29 7:1 / /mnt/image ro - erofs /dev/loop1 ro
+103 29 11:0 / /media/cdrom ro - iso9660 /dev/sr0 ro
+104 29 0:20 / /sys/fs/selinux rw - selinuxfs selinuxfs rw",
+        );
+        let types: Vec<&str> = reported.iter().map(|m| m.fs_type.as_str()).collect();
+        assert_eq!(types, ["ext4"]);
     }
 }

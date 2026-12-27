@@ -135,8 +135,8 @@ such as `/dev/nvme0n1p2`, `mountpoint` and `fstype`.
 Filesystems of these types are always left out: `sysfs`, `proc`,
 `devtmpfs`, `devpts`, `tmpfs`, `securityfs`, `cgroup`, `cgroup2`, `pstore`,
 `debugfs`, `hugetlbfs`, `mqueue`, `configfs`, `fusectl`, `tracefs`, `bpf`,
-`nsfs`, `ramfs`, `rpc_pipefs`, `nfsd`, `efivarfs`, `autofs`, `binfmt_misc`
-and `overlay`. Of the others,
+`nsfs`, `ramfs`, `rpc_pipefs`, `nfsd`, `efivarfs`, `autofs`, `binfmt_misc`,
+`overlay`, `squashfs`, `erofs`, `iso9660` and `selinuxfs`. Of the others,
 [`filesystem-fs-types`](configuration.md#metricscollectorsnamefilesystem-fs-types)
 and [`filesystem-mount-points`](configuration.md#metricscollectorsnamefilesystem-mount-points)
 take those whose type and mount point they match, all by default.
