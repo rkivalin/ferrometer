@@ -1226,6 +1226,48 @@ fn validate_backoff(ctx: &str, initial: &DurationSetting, max: &DurationSetting)
     Ok(())
 }
 
+/// Says on one line what `error`, of parsing `content`, is and where. It
+/// leaves out the text there, which `toml` puts into its own form of the
+/// error, and a value of the wrong type, as either can hold a password.
+fn describe_parse_error(content: &str, error: &toml::de::Error) -> String {
+    let message = error.message();
+    // The two messages of serde that show the value of any setting, after its
+    // kind and in backticks or quotes.
+    let wrong = ["invalid type: ", "invalid value: "]
+        .into_iter()
+        .find_map(|start| Some((start, message.strip_prefix(start)?)));
+    let message = match wrong {
+        Some((start, rest)) => {
+            let (found, expected) = rest.rsplit_once(", expected ").unwrap_or((rest, "another"));
+            let kind = found.split(['`', '"']).next().unwrap_or_default();
+            format!("{start}{}, expected {expected}", kind.trim_end())
+        }
+        None => message.to_owned(),
+    };
+    match error.span() {
+        Some(span) => {
+            let (line, column) = line_and_column(content, span.start);
+            format!("line {line}, column {column}: {message}")
+        }
+        None => message,
+    }
+}
+
+/// The line of `text` that the byte at `index` is on, and its column in
+/// characters, both counted from 1. The end of the text is on its last line,
+/// also when a newline ends that.
+fn line_and_column(text: &str, index: usize) -> (usize, usize) {
+    let before = match text.get(..index) {
+        Some(before) if before.len() < text.len() => before,
+        _ => text.strip_suffix('\n').unwrap_or(text),
+    };
+    let start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    (
+        before.matches('\n').count() + 1,
+        before[start..].chars().count() + 1,
+    )
+}
+
 impl Config {
     /// Load + validate + resolve placeholders. Used by `run`.
     pub fn load(path: &Path) -> Result<Self> {
@@ -1255,8 +1297,10 @@ impl Config {
     /// Parse + validate the text of a configuration, without resolving its
     /// placeholders.
     fn parse(content: &str) -> Result<Self> {
-        let mut config: Config = toml::from_str(content)
-            .map_err(|e| Error::Config(format!("failed to parse config: {e}")))?;
+        let mut config: Config = toml::from_str(content).map_err(|e| {
+            let what = describe_parse_error(content, &e);
+            Error::Config(format!("failed to parse config: {what}"))
+        })?;
         config.validate()?;
         config.replace_placeholders(&|text| {
             check_placeholders(text)?;
@@ -1726,6 +1770,105 @@ client-key-file = "/etc/ferrometer/client.key"
             let text = format!("{FULL}\n[{table}]\n");
             let err = toml::from_str::<Config>(&text).unwrap_err().to_string();
             assert!(err.contains("unknown field `bogus`"), "[{table}]: {err}");
+        }
+    }
+
+    fn parse_error(text: &str) -> String {
+        let err = Config::parse(text).unwrap_err().to_string();
+        let err = err.strip_prefix("config error: failed to parse config: ");
+        err.expect("an error of the parser").to_owned()
+    }
+
+    #[test]
+    fn says_where_an_error_of_the_syntax_is() {
+        for (text, expected) in [
+            ("", "line 1, column 1: missing field `instance`"),
+            (
+                "instance",
+                "line 1, column 9: key with no value, expected `=`",
+            ),
+            (
+                "[instance]\nname = web-1\n[metrics]\n",
+                "line 2, column 8: string values must be quoted, expected literal string",
+            ),
+            (
+                "[instance]\n\nname = \"é\" x\n",
+                "line 3, column 12: unexpected key or value, expected newline, `#`",
+            ),
+            (
+                "[instance]\nnome = \"web-1\"\n",
+                "line 2, column 1: unknown field `nome`, expected `name`",
+            ),
+            (
+                "[a]\nb = [\"é\"",
+                "line 2, column 9: unclosed array, expected `]`",
+            ),
+            (
+                "[instance]\nname = '''\nweb-1\n",
+                "line 3, column 6: invalid multi-line literal string, expected `'`",
+            ),
+        ] {
+            assert_eq!(parse_error(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn leaves_the_text_of_the_file_out_of_an_error_of_the_syntax() {
+        let clients = [
+            "metrics.collectors.haproxy",
+            "metrics.forwarders.local",
+            "logs.shippers.journal.sink",
+        ];
+        for table in clients {
+            for (settings, message) in [
+                ("password = \"hunter2\\q\"", "missing escaped value"),
+                ("password = \"hunter2", "invalid basic string"),
+                ("password = hunter2\"", "missing opening quote"),
+                (
+                    "password = 12345",
+                    "invalid type: integer, expected a string",
+                ),
+                (
+                    "password = 123.45",
+                    "invalid type: floating point, expected a string",
+                ),
+                (
+                    "password = [\"hunter2\"]",
+                    "invalid type: sequence, expected a string",
+                ),
+            ] {
+                let err = parse_error(&with(table, settings));
+                assert!(err.contains(message), "[{table}] {settings}: {err}");
+                for part in ["hunter2", "123", "\n"] {
+                    assert!(!err.contains(part), "[{table}] {settings}: {err}");
+                }
+            }
+        }
+        for value in [
+            "\"hunter2, expected 12345\"",
+            "'a`hunter2`, expected `12345'",
+            "\"a\\\"hunter2\\\", expected \\\"12345\"",
+        ] {
+            let labels = format!("static-labels = {value}");
+            let err = parse_error(&with("metrics.collectors.system", &labels));
+            assert_eq!(
+                err, "line 5, column 1: invalid type: string, expected a map",
+                "{labels}"
+            );
+        }
+        for (line, what) in URLS {
+            let (setting, _) = line.split_once(" = ").unwrap();
+            for broken in [
+                "\"http://user:hunter2@web.example.com",
+                "http://user:hunter2@web.example.com\"",
+                "http://user:hunter2@web.example.com",
+            ] {
+                let text = LEAST.replacen(line, &format!("{setting} = {broken}"), 1);
+                let err = parse_error(&text);
+                for part in ["user", "hunter2", "example"] {
+                    assert!(!err.contains(part), "{what} = {broken}: {err}");
+                }
+            }
         }
     }
 

@@ -203,7 +203,7 @@ fn leaves_the_result_of_a_command_on_standard_output() {
 }
 
 /// Configurations that ferrometer refuses, and the lines of the error.
-const REFUSED: [(&str, &[&str]); 3] = [
+const REFUSED: [(&str, &[&str]); 4] = [
     (
         "[instance]\nname = \"log-test\"\n",
         &["Error: config error: at least one collector must be configured"],
@@ -211,11 +211,18 @@ const REFUSED: [(&str, &[&str]); 3] = [
     (
         "[instance]\nnome = \"log-test\"\n",
         &[
-            "Error: config error: failed to parse config: TOML parse error at line 2, column 1",
-            "  |",
-            "2 | nome = \"log-test\"",
-            "  | ^^^^",
-            "unknown field `nome`, expected `name`",
+            "Error: config error: failed to parse config: line 2, column 1: unknown field `nome`, expected `name`",
+        ],
+    ),
+    (
+        "[instance]\nname = \"log-test\"\n\
+         [metrics.collectors.system]\ntype = \"unix\"\ndisk-devices = \"(\"\n\
+         [metrics.forwarders.local]\ntype = \"otlphttp\"\nendpoint = \"http://127.0.0.1:1\"\n",
+        &[
+            "Error: config error: collector system: invalid disk-devices regex: regex parse error:",
+            "    (",
+            "    ^",
+            "error: unclosed group",
         ],
     ),
     (

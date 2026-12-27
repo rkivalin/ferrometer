@@ -146,9 +146,9 @@ know, and a key in the wrong table. Such a key used to be ignored, leaving
 its setting at its default. `batch-max-bytes` under
 `[logs.shippers.<name>]` rather than `[logs.shippers.<name>.source]` is
 one. Now `ferrometer run` and `ferrometer validate` stop with `unknown
-field`, which names the key and its table. Check the configuration with the
-new version first, and move or remove each key that it names. A key that
-moves to its table takes effect, which can change what ferrometer does.
+field`, which names the key and says where it is. Check the configuration
+with the new version first, and move or remove each key that it names. A key
+that moves to its table takes effect, which can change what ferrometer does.
 
 ### 0.5.0
 
