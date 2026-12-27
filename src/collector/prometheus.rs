@@ -31,7 +31,7 @@ pub struct PrometheusScraper {
 
 impl PrometheusScraper {
     pub async fn new(name: &str, config: &PrometheusCollectorConfig) -> Result<Self> {
-        let auth_header = auth::resolve_header(&config.auth).await?;
+        let auth_header = auth::resolve_header(&format!("collector {name}"), &config.auth).await?;
 
         let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
         let client = builder

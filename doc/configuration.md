@@ -59,8 +59,9 @@ They are taken by the settings of credentials and of files: `username`,
 `authorization`, `client-cert-file`, `client-key-file` and `ca-cert-file`
 wherever they are, the values of `static-labels` and of
 [`resource-attributes`](#metricsforwardersnameresource-attributes), and
-[`cursor-file`](#logsshippersnamesourcecursor-file). Anywhere else, such as
-in an endpoint or the name of a label, `${…}` stays as it is written.
+[`cursor-file`](#logsshippersnamesourcecursor-file). Anywhere else, `${…}`
+isn't replaced: it stays as it is written, or is refused where it can't
+work, as in the host of a URL.
 
 A variable that isn't set stops `ferrometer run` with an error.
 `ferrometer config-check` doesn't look for it, so that a configuration can

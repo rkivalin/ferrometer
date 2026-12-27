@@ -14,8 +14,8 @@
 # year, "8760h".
 #
 # Placeholders are replaced at the start in the settings of credentials and
-# of files, and in the values of static labels and resource attributes. Any
-# other setting keeps them as they are written:
+# of files, and in the values of static labels and resource attributes, and
+# nowhere else:
 #   ${instance.name}    — [instance].name from this file
 #   ${version}          — ferrometer's own version
 #   ${env:VAR}          — environment variable (unset → hard error)

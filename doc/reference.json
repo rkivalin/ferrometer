@@ -140,7 +140,8 @@
                           "type": "string"
                         },
                         "endpoint": {
-                          "description": "The URL of Loki, without `/loki/api/v1/push`, which ferrometer adds unless the URL ends with it, as in `\"http://loki.example.com:3100\"`. Slashes at its end are left out.",
+                          "description": "The URL of Loki, without `/loki/api/v1/push`, which ferrometer adds unless the URL ends with it, as in `\"http://loki.example.com:3100\"`. Slashes at its end are left out. Anything but an `http` or `https` URL with a host is refused.",
+                          "minLength": 1,
                           "type": "string"
                         },
                         "password": {
@@ -445,7 +446,7 @@
                       "type": "string"
                     },
                     "url": {
-                      "description": "The URL of the endpoint, `http` or `https`, as in `\"http://127.0.0.1:8405/metrics\"`. It is used as it is written. An empty URL is refused.",
+                      "description": "The URL of the endpoint, `http` or `https`, as in `\"http://127.0.0.1:8405/metrics\"`. It is used as it is written. Anything but an `http` or `https` URL with a host is refused.",
                       "minLength": 1,
                       "type": "string"
                     },
@@ -579,7 +580,7 @@
                       ]
                     },
                     "endpoint": {
-                      "description": "The URL of the receiver's OTLP over HTTP, without `/v1/metrics`, which ferrometer adds unless the URL ends with it. For VictoriaMetrics, `\"http://metrics.example.com:8428/opentelemetry\"` sends to `/opentelemetry/v1/metrics`. Slashes at its end are left out. An empty URL is refused.",
+                      "description": "The URL of the receiver's OTLP over HTTP, without `/v1/metrics`, which ferrometer adds unless the URL ends with it. For VictoriaMetrics, `\"http://metrics.example.com:8428/opentelemetry\"` sends to `/opentelemetry/v1/metrics`. Slashes at its end are left out. Anything but an `http` or `https` URL with a host is refused.",
                       "minLength": 1,
                       "type": "string"
                     },

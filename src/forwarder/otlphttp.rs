@@ -65,7 +65,7 @@ struct EncoderState {
 
 impl OtlphttpForwarder {
     pub async fn new(name: &str, config: &OtlphttpForwarderConfig) -> Result<Arc<Self>> {
-        let auth_header = auth::resolve_header(&config.auth).await?;
+        let auth_header = auth::resolve_header(&format!("forwarder {name}"), &config.auth).await?;
 
         let endpoint = config.endpoint.trim_end_matches('/').to_string();
         let endpoint = if endpoint.ends_with("/v1/metrics") {

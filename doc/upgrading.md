@@ -52,6 +52,13 @@ An upgrade from `1.109` or older:
   variable for the service: one that isn't set stops `ferrometer run`, and
   `ferrometer config-check` doesn't see it. A label with any other `${…}` is
   refused, and `config-check` of the new version names it.
+- **A URL that no request can go to is refused**, such as one without
+  `http://` or `https://`, and so is a bearer token or an `authorization` of
+  several lines. An older version starts with one and sends nothing there: if
+  its log has `builder error`, run `ferrometer config-check` of the new
+  version and correct the URL that it names. If it names none, correct the
+  token: `config-check` doesn't look into it, and `ferrometer run` of the new
+  version stops at it.
 
 ### After 1.98
 

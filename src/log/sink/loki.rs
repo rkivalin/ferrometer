@@ -67,7 +67,8 @@ struct LabelPairAdapter {
 
 impl LokiSink {
     pub async fn new(name: &str, config: &LokiSinkConfig) -> Result<Self> {
-        let auth_header = auth::resolve_header(&config.auth).await?;
+        let auth_header =
+            auth::resolve_header(&format!("shipper {name} sink"), &config.auth).await?;
 
         let endpoint = normalize_endpoint(&config.endpoint);
 

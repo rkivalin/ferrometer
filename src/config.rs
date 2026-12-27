@@ -384,7 +384,9 @@ pub enum LogSinkConfig {
 pub struct LokiSinkConfig {
     /// The URL of Loki, without `/loki/api/v1/push`, which ferrometer adds
     /// unless the URL ends with it, as in `"http://loki.example.com:3100"`.
-    /// Slashes at its end are left out.
+    /// Slashes at its end are left out. Anything but an `http` or `https` URL
+    /// with a host is refused.
+    #[schemars(length(min = 1))]
     pub endpoint: String,
     #[serde(flatten)]
     pub auth: AuthConfig,
@@ -528,8 +530,8 @@ pub enum CollectorConfig {
 #[cfg_attr(not(feature = "collector-prometheus"), allow(dead_code))]
 pub struct PrometheusCollectorConfig {
     /// The URL of the endpoint, `http` or `https`, as in
-    /// `"http://127.0.0.1:8405/metrics"`. It is used as it is written. An
-    /// empty URL is refused.
+    /// `"http://127.0.0.1:8405/metrics"`. It is used as it is written.
+    /// Anything but an `http` or `https` URL with a host is refused.
     #[schemars(length(min = 1))]
     pub url: String,
     /// How often the collector collects. It has to be at least `"1s"`.
@@ -738,7 +740,7 @@ pub struct OtlphttpForwarderConfig {
     /// which ferrometer adds unless the URL ends with it. For
     /// VictoriaMetrics, `"http://metrics.example.com:8428/opentelemetry"`
     /// sends to `/opentelemetry/v1/metrics`. Slashes at its end are left
-    /// out. An empty URL is refused.
+    /// out. Anything but an `http` or `https` URL with a host is refused.
     #[schemars(length(min = 1))]
     pub endpoint: String,
     #[serde(flatten)]
@@ -1109,6 +1111,67 @@ fn validate_duration(ctx: &str, setting: &str, value: &DurationSetting) -> Resul
     validate_length(ctx, setting, value)
 }
 
+/// Refuses `url`, the value of `setting` in the table that `ctx` names,
+/// unless an HTTP client can send a request to it. The error leaves the URL
+/// out, as it can hold a password. A build without an HTTP client checks
+/// only that it isn't empty.
+fn validate_url(ctx: &str, setting: &str, url: &str) -> Result<()> {
+    if url.is_empty() {
+        return Err(Error::Config(format!("{ctx}: {setting} must not be empty")));
+    }
+    #[cfg(any(
+        feature = "collector-prometheus",
+        feature = "forwarder-otlphttp",
+        feature = "log-sink-loki"
+    ))]
+    if let Err(reason) = check_url(url) {
+        return Err(Error::Config(format!(
+            "{ctx}: {setting} isn't an http or https URL with a host: {reason}"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses `endpoint`, the setting of the table that `ctx` names, as
+/// `validate_url` does, with the slash that follows it in the URL of each
+/// request.
+fn validate_endpoint(ctx: &str, endpoint: &str) -> Result<()> {
+    if endpoint.is_empty() {
+        return validate_url(ctx, "endpoint", endpoint);
+    }
+    validate_url(ctx, "endpoint", &format!("{endpoint}/"))
+}
+
+/// Says why a request can't go to `url`, without a part of it.
+#[cfg(any(
+    feature = "collector-prometheus",
+    feature = "forwarder-otlphttp",
+    feature = "log-sink-loki"
+))]
+fn check_url(url: &str) -> std::result::Result<(), String> {
+    let other_scheme = || Err("it doesn't begin with http:// or https://".to_owned());
+    let parsed = match reqwest::Url::parse(url) {
+        Ok(parsed) => parsed,
+        Err(_) if !url.trim_start().to_ascii_lowercase().starts_with("http") => {
+            return other_scheme();
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return other_scheme();
+    }
+    // The URL standard takes these in a host, and the client's own type for
+    // a URI, which reqwest makes of the URL for each request, doesn't.
+    let refused = ['"', '`', '{', '}'];
+    match parsed
+        .host_str()
+        .and_then(|host| host.matches(refused).next())
+    {
+        Some(found) => Err(format!("a host can't have a '{found}'")),
+        None => Ok(()),
+    }
+}
+
 /// Refuses a table of labels, `setting` of the table that `ctx` names, with
 /// a name that Loki doesn't take. Loki's documentation allows a `:` too, but
 /// its push API refuses a stream that has one in the name of a label.
@@ -1318,8 +1381,10 @@ impl Config {
                             validate_loki_metadata(&ctx, &source.metadata)?;
                         }
                     }
-                    c.auth.validate(&format!("shipper {name} sink"))?;
-                    c.tls.validate(&format!("shipper {name} sink"))?;
+                    let ctx = format!("shipper {name} sink");
+                    validate_endpoint(&ctx, &c.endpoint)?;
+                    c.auth.validate(&ctx)?;
+                    c.tls.validate(&ctx)?;
                 }
             }
         }
@@ -1370,12 +1435,8 @@ impl Config {
         name: &str,
         config: &PrometheusCollectorConfig,
     ) -> Result<()> {
-        if config.url.is_empty() {
-            return Err(Error::Config(format!(
-                "collector {name}: url must not be empty"
-            )));
-        }
         let ctx = format!("collector {name}");
+        validate_url(&ctx, "url", &config.url)?;
         validate_duration(&ctx, "interval", &config.interval)?;
         validate_duration(&ctx, "scrape-timeout", &config.scrape_timeout)?;
         validate_length(&ctx, "max-runtime", &config.max_runtime)?;
@@ -1396,13 +1457,10 @@ impl Config {
         name: &str,
         config: &OtlphttpForwarderConfig,
     ) -> Result<()> {
-        if config.endpoint.is_empty() {
-            return Err(Error::Config(format!(
-                "forwarder {name}: endpoint must not be empty"
-            )));
-        }
-        config.auth.validate(&format!("forwarder {name}"))?;
-        config.tls.validate(&format!("forwarder {name}"))?;
+        let ctx = format!("forwarder {name}");
+        validate_endpoint(&ctx, &config.endpoint)?;
+        config.auth.validate(&ctx)?;
+        config.tls.validate(&ctx)?;
         if config.buffer_max_metrics == 0 {
             return Err(Error::Config(format!(
                 "forwarder {name}: buffer-max-metrics must be greater than 0"
@@ -1413,7 +1471,6 @@ impl Config {
                 "forwarder {name}: request-max-metrics must be greater than 0"
             )));
         }
-        let ctx = format!("forwarder {name}");
         validate_duration(&ctx, "timeout", &config.timeout)?;
         validate_backoff(&ctx, &config.backoff_initial, &config.backoff_max)
     }
@@ -2009,6 +2066,94 @@ endpoint = "http://127.0.0.1:3100"
             "config error: forwarder local: bearer-token: ${env:FERROMETER_TEST_UNSET} \
              referenced but environment variable 'FERROMETER_TEST_UNSET' is not set"
         );
+    }
+
+    /// Each URL of `LEAST`, with what an error calls it.
+    const URLS: [(&str, &str); 3] = [
+        (
+            "url = \"http://127.0.0.1:8405/metrics\"",
+            "collector haproxy: url",
+        ),
+        (
+            "endpoint = \"http://127.0.0.1:4318\"",
+            "forwarder local: endpoint",
+        ),
+        (
+            "endpoint = \"http://127.0.0.1:3100\"",
+            "shipper journal sink: endpoint",
+        ),
+    ];
+
+    /// What `config-check` says of `LEAST` with `url` in place of the one
+    /// that `line` sets.
+    fn check_with_url(line: &str, url: &str) -> Result<Config> {
+        assert_eq!(LEAST.matches(line).count(), 1, "{line}");
+        let (setting, _) = line.split_once(" = ").unwrap();
+        Config::parse(&LEAST.replacen(line, &format!("{setting} = '{url}'"), 1))
+    }
+
+    #[cfg(any(
+        feature = "collector-prometheus",
+        feature = "forwarder-otlphttp",
+        feature = "log-sink-loki"
+    ))]
+    #[test]
+    fn refuses_a_url_that_no_request_can_go_to_without_printing_it() {
+        let scheme = "it doesn't begin with http:// or https://";
+        for (line, what) in URLS {
+            for (url, reason) in [
+                ("metrics.example.com:4318", scheme),
+                ("127.0.0.1:4318", scheme),
+                ("not a url", scheme),
+                ("/metrics", scheme),
+                ("ftp://user:secret@127.0.0.1", scheme),
+                ("user:secret@metrics.example.com", scheme),
+                ("http://", "empty host"),
+                ("http://:4318", "empty host"),
+                ("http://user:secret@127.0.0.1:port", "invalid port number"),
+                ("http://${instance.name}:4318", "a host can't have a '{'"),
+                ("http://a}:4318", "a host can't have a '}'"),
+                ("http://a\":4318", "a host can't have a '\"'"),
+                ("http://a`:4318", "a host can't have a '`'"),
+            ] {
+                let err = check_with_url(line, url).err().map(|err| err.to_string());
+                let expected = format!(
+                    "config error: {what} isn't an http or https URL with a host: {reason}"
+                );
+                assert_eq!(err, Some(expected), "{what} = '{url}'");
+            }
+        }
+        for (line, what) in &URLS[1..] {
+            assert!(
+                check_with_url(line, "http://127.0.0.1:4318 ").is_err(),
+                "{what} takes a space before the path that is added to it"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_an_empty_url() {
+        for (line, what) in URLS {
+            let err = check_with_url(line, "").err().map(|err| err.to_string());
+            let expected = format!("config error: {what} must not be empty");
+            assert_eq!(err, Some(expected));
+        }
+    }
+
+    #[test]
+    fn takes_a_url_that_a_request_can_go_to() {
+        for (line, what) in URLS {
+            for url in [
+                "http://metrics.example.com",
+                "https://user:secret@metrics.example.com:8428/a/?extra_label=b%3Dc",
+                "HTTP://[::1]:4318//",
+                "http://my_host/${version}?q={a}",
+            ] {
+                if let Err(err) = check_with_url(line, url) {
+                    panic!("{what} = '{url}': {err}");
+                }
+            }
+        }
     }
 
     #[test]
