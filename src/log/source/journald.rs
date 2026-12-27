@@ -36,8 +36,9 @@ pub struct JournaldSource {
     async_fd: AsyncFd<JournalFdRef>,
     journal: Journal,
     cursor_file: CursorFile,
-    /// Position delivery has reached. This in-memory value is what the
-    /// source runs on; `cursor_file` is its copy for the next start.
+    /// Position delivery has reached, or the one that the source begins from
+    /// at the end of the journal. This in-memory value is what the source
+    /// runs on; `cursor_file` is its copy for the next start.
     last_acked: Option<Cursor>,
     /// In-flight batch. Set when a batch is handed to the caller; cleared on
     /// ack. On peek during retry, we try_unwrap this Arc (safe because the
@@ -170,6 +171,9 @@ impl JournaldSource {
     /// Position the journal on its last entry, so that the next one read is
     /// the first one logged from now on. The tail alone is not enough: from
     /// there, some versions of libsystemd never read an entry logged later.
+    ///
+    /// The place is saved, so that a restart before the first ack goes on
+    /// from it. An empty journal has none to save.
     fn position_to_end(&mut self) -> Result<()> {
         self.journal
             .seek_tail()
@@ -179,6 +183,14 @@ impl JournaldSource {
             .previous()
             .map_err(|e| Error::Source(format!("previous after seek_tail: {e}")))?;
         tracing::debug!(moved, "journald: seek_tail + previous");
+        if moved > 0 {
+            let cursor = self
+                .journal
+                .cursor()
+                .map_err(|e| Error::Source(format!("cursor after seek_tail: {e}")))?;
+            self.cursor_file.persist(&self.name, &cursor);
+            self.last_acked = Some(cursor);
+        }
         Ok(())
     }
 
@@ -368,11 +380,12 @@ impl JournaldSource {
     }
 }
 
-/// The on-disk copy of the last acked cursor: where shipping resumes after
+/// The on-disk copy of the in-memory cursor: where shipping resumes after
 /// a restart. Delivery runs on the in-memory cursor, so a write that fails
 /// (full disk, I/O error) must not stop it. The file just falls behind
 /// until a later write succeeds; a restart in between re-sends what was
-/// shipped since, which Loki dedupes.
+/// shipped since, which Loki dedupes, or begins at the end of the journal if
+/// no write has succeeded yet.
 struct CursorFile {
     path: PathBuf,
     /// The last write failed, so the file is older than the in-memory
@@ -404,7 +417,8 @@ impl CursorFile {
                         source,
                         error = %e,
                         "journald: cursor write failed, shipping continues from the in-memory \
-                         cursor; a restart before this recovers re-sends entries shipped since"
+                         cursor; until this recovers, a restart goes on from the last cursor \
+                         written, or from the end of the journal if there is none"
                     );
                 }
                 self.dirty = true;
@@ -509,8 +523,8 @@ impl Source for JournaldSource {
             tracing::warn!(
                 source = self.name,
                 path = %self.cursor_file.path.display(),
-                "journald: cursor file is still behind at shutdown; the next start re-sends \
-                 the entries shipped since it was last written"
+                "journald: cursor file is still behind at shutdown; the next start goes on \
+                 from the last cursor written, or from the end of the journal if there is none"
             );
         }
     }
@@ -540,6 +554,8 @@ fn read_saved_cursor(path: &PathBuf) -> Result<Option<Cursor>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::config::DurationSetting;
 
@@ -603,37 +619,60 @@ mod tests {
         fields.join(";")
     }
 
-    /// A source of the host's journal that starts with `saved` as its saved
-    /// cursor.
-    fn source_with(saved: Option<&str>) -> JournaldSource {
+    /// A source of the host's journal with the cursor file `cursor_file`.
+    fn source_with(cursor_file: &Path) -> JournaldSource {
         let config = JournaldSourceConfig {
             batch_size: 1,
             batch_max_bytes: 0,
             batch_wait: DurationSetting::from_secs(0),
-            // Never written: nothing is acked.
-            cursor_file: std::env::temp_dir().join("ferrometer-journald-test-unused.cursor"),
+            cursor_file: cursor_file.to_path_buf(),
             runtime_only: false,
             labels: BTreeMap::new(),
             static_labels: BTreeMap::new(),
             metadata: BTreeMap::new(),
         };
-        let mut source = JournaldSource::new("test", &config, BTreeMap::new()).unwrap();
-        source.last_acked = saved.map(str::to_string);
-        source
+        JournaldSource::new("test", &config, BTreeMap::new()).unwrap()
+    }
+
+    /// A cursor file that holds `saved`, or that isn't there, in a directory
+    /// of its own that is removed with it.
+    struct TestCursorFile(PathBuf);
+
+    impl TestCursorFile {
+        fn new(test: &str, saved: Option<&str>) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "ferrometer-cursor-{test}-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("journal.cursor");
+            if let Some(saved) = saved {
+                std::fs::write(&path, saved).unwrap();
+            }
+            Self(path)
+        }
+    }
+
+    impl Drop for TestCursorFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
     }
 
     /// The cursor of the first entry a source hands out when it starts with
     /// `saved` as its saved cursor.
-    async fn first_shipped_after(saved: &str) -> Cursor {
-        let mut source = source_with(Some(saved));
+    async fn first_shipped_after(test: &str, saved: &str) -> Cursor {
+        let file = TestCursorFile::new(test, Some(saved));
+        let mut source = source_with(&file.0);
         let batch = source.peek_batch().await.unwrap().unwrap();
         batch.end_cursor.clone()
     }
 
     /// The cursor of the entry that a source stands on once it has started
-    /// with `saved` as its saved cursor, or `None` when it stands on none.
-    fn start_position(saved: Option<&str>) -> Option<Cursor> {
-        let mut source = source_with(saved);
+    /// with the cursor file `cursor_file`, or `None` when it stands on none.
+    fn start_position(cursor_file: &Path) -> Option<Cursor> {
+        let mut source = source_with(cursor_file);
         source.position_to_start().unwrap();
         source.journal.cursor().ok()
     }
@@ -644,7 +683,7 @@ mod tests {
             eprintln!("skipped: no readable system journal");
             return;
         };
-        assert_eq!(first_shipped_after(&oldest).await, second);
+        assert_eq!(first_shipped_after("kept", &oldest).await, second);
     }
 
     #[tokio::test]
@@ -655,7 +694,7 @@ mod tests {
         };
         // An entry from just before the oldest one left: rotated out.
         let gone = cursor_before(&oldest);
-        assert_eq!(first_shipped_after(&gone).await, oldest);
+        assert_eq!(first_shipped_after("gone", &gone).await, oldest);
     }
 
     #[tokio::test]
@@ -672,15 +711,61 @@ mod tests {
     /// Asserts that a source with `saved` as its saved cursor starts from the
     /// entry that one without a cursor starts from.
     fn assert_starts_at_the_end(saved: &str) {
+        let start = |saved| start_position(&TestCursorFile::new("refused", saved).0);
         // The host may log between two starts, which moves the end.
         for _ in 0..100 {
-            let end = start_position(None);
-            let refused = start_position(Some(saved));
-            if start_position(None) == end {
+            let end = start(None);
+            let refused = start(Some(saved));
+            if start(None) == end {
                 assert_eq!(refused, end, "the start after {saved:?}");
                 return;
             }
         }
         panic!("the journal grew during each of 100 tries");
+    }
+
+    #[tokio::test]
+    async fn start_at_the_end_of_the_journal_is_saved_for_a_restart() {
+        if two_oldest_cursors().is_none() {
+            eprintln!("skipped: no readable system journal");
+            return;
+        }
+        for saved in [None, Some("garbage")] {
+            let file = TestCursorFile::new("restart", saved);
+            let end = start_position(&file.0).expect("an entry at the end of the journal");
+            assert_eq!(
+                read_saved_cursor(&file.0).unwrap().as_ref(),
+                Some(&end),
+                "the cursor file after a start with {saved:?}"
+            );
+            assert_eq!(
+                start_position(&file.0),
+                Some(end),
+                "the restart after a start with {saved:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn start_at_the_end_of_the_journal_that_could_not_be_saved_is_saved_later() {
+        if two_oldest_cursors().is_none() {
+            eprintln!("skipped: no readable system journal");
+            return;
+        }
+        let file = TestCursorFile::new("later", None);
+        let tmp = file.0.with_extension("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let mut source = source_with(&file.0);
+        source.position_to_start().unwrap();
+        let end = source.journal.cursor().unwrap();
+        assert_eq!(read_saved_cursor(&file.0).unwrap(), None);
+
+        std::fs::remove_dir(&tmp).unwrap();
+        source.close().await;
+        assert_eq!(
+            read_saved_cursor(&file.0).unwrap(),
+            Some(end),
+            "the cursor file after a write that works again"
+        );
     }
 }

@@ -262,10 +262,11 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   `tests/`. None needs a receiver: the shipper is tested against a source
   and a sink made up in its tests, and the HTTP clients against a server of
   `stand_in.rs`.
-- Two tests of the journal source read the journal of the host: they
+- Some tests of the journal source read the journal of the host: they
   resume from a cursor of its oldest entry, and of one that has gone from
-  it. Where there is no journal to read, such as in a container or in the
-  build of a release, they pass without checking anything, and
+  it, and start at its end without a cursor that it takes. Where there is
+  no journal to read, such as in a container or in the build of a release,
+  they pass without checking anything, and
   `cargo test --locked journald -- --nocapture` shows
   `skipped: no readable system journal`.
 - `tests/shutdown.rs` starts ferrometer with a forwarder whose endpoint is
