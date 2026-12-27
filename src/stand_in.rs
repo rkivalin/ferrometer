@@ -1,8 +1,11 @@
 //! A server on `127.0.0.1` for the tests of the HTTP clients, in place of a
-//! receiver, of Loki or of an endpoint to scrape.
+//! receiver, of Loki or of an endpoint to scrape, and an address there that
+//! refuses connections.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+
+use tokio::net::TcpSocket;
 
 /// A request whose head is read and whose body is not. Its connection is
 /// open for as long as the request is held.
@@ -86,6 +89,17 @@ pub fn serve(mut answer: impl FnMut(Request) + Send + 'static) -> String {
         }
     });
     url
+}
+
+/// Gives a URL, without a path, whose address refuses connections for as
+/// long as the socket beside it is held. The socket is bound and doesn't
+/// listen: a port that is free instead can be given to the server of another
+/// test, which then gets the requests.
+pub fn refuse() -> (String, TcpSocket) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    (url, socket)
 }
 
 /// Asserts that `log`, what a client logs whose URL has the password

@@ -303,12 +303,8 @@ mod tests {
     /// series of the scrape's health alone.
     #[tokio::test]
     async fn reports_the_families_of_a_scrape() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut scraper = scraper(&format!("http://127.0.0.1:{port}/metrics")).await;
+        let (endpoint, _held) = stand_in::refuse();
+        let mut scraper = scraper(&format!("{endpoint}/metrics")).await;
         let metrics = scraper.collect().await.unwrap();
 
         let scrape = families::groups()

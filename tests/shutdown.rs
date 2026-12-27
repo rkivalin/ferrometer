@@ -4,13 +4,13 @@
 #![cfg(all(feature = "collector-unix", feature = "forwarder-otlphttp"))]
 
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
+use tokio::net::TcpSocket;
 
 /// Generous: startup and a clean stop each take milliseconds.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -35,11 +35,11 @@ fn stops_gracefully_on(signal: Signal) {
     let config = dir.join("config.toml");
     // A port nothing listens on: sends fail at once, so the forwarder has
     // metrics buffered and a final flush to attempt when the signal comes.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // The socket keeps the port from the servers of other tests until
+    // ferrometer has exited.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     std::fs::write(
         &config,
         format!(
@@ -90,6 +90,7 @@ endpoint = "http://127.0.0.1:{port}"
         );
     }
     let status = child.wait().unwrap();
+    drop(socket);
     let output = output.join("\n");
     std::fs::remove_dir_all(&dir).unwrap();
 

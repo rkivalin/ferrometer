@@ -38,7 +38,8 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   There is no library crate: the tests in `tests/` run the binary.
   `reference.rs` and `reference_data.rs` are built in the tests alone, as
   [The reference](#the-reference) says, and so is `stand_in.rs`, a server
-  on `127.0.0.1` for the tests of the HTTP clients.
+  on `127.0.0.1` for the tests of the HTTP clients, and an address there
+  that refuses connections.
 - `config.rs` reads the configuration: its tables as types, with their
   defaults and their checks, durations, sizes, and the placeholders
   `${instance.name}`, `${version}`, which is the build's `crate::VERSION`,

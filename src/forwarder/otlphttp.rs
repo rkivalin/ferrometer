@@ -551,9 +551,7 @@ mod tests {
 
     #[test]
     fn logs_why_a_request_fails() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let (endpoint, _held) = stand_in::refuse();
         let log = logged_by(async {
             let forwarder = forwarder(&endpoint, "").await;
             forwarder.submit(batches(1).remove(0));
