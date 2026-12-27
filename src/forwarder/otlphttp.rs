@@ -518,7 +518,8 @@ mod tests {
         forwarder.submit(batches(1).remove(0));
 
         let error = forwarder.drain_and_send().await.unwrap_err();
-        assert!(error.starts_with("HTTP 302 Found"), "{error}");
+        let location = format!("{endpoint}/elsewhere");
+        assert_eq!(error, format!("HTTP 302 Found (Location: {location})"));
         assert_eq!(forwarder.state.lock().unwrap().total_metrics, 1);
 
         assert_eq!(forwarder.drain_and_send().await, Ok(1));

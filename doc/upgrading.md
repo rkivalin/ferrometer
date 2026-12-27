@@ -68,7 +68,7 @@ An upgrade from `1.109` or older:
   `endpoint` redirects, such as from `http` to `https`, give it the URL that
   the redirect leads to before the upgrade. One that is left logs
   `forward failed` or `log ship failed` with the status, such as `HTTP 308`,
-  and delivers nothing.
+  and that URL, and delivers nothing.
 
 ### After 1.98
 

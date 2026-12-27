@@ -37,6 +37,9 @@ pub fn url_for_log(url: &str) -> String {
 ))]
 pub struct ErrorAnswer {
     pub status: reqwest::StatusCode,
+    /// Where a redirect leads, as `url_for_log` gives it, up to 300
+    /// characters.
+    pub location: Option<String>,
     /// The first 300 characters of the body, with each run of white space
     /// as one space.
     pub body: String,
@@ -50,7 +53,6 @@ impl ErrorAnswer {
     /// Reads no more than the start of the body of `response`.
     pub async fn read(mut response: reqwest::Response) -> Self {
         const MAX_BYTES: usize = 4096;
-        const MAX_CHARS: usize = 300;
         let mut bytes = Vec::new();
         while bytes.len() < MAX_BYTES
             && let Ok(Some(chunk)) = response.chunk().await
@@ -59,16 +61,40 @@ impl ErrorAnswer {
         }
         bytes.truncate(MAX_BYTES);
         let text = String::from_utf8_lossy(&bytes);
-        let mut body = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some((end, _)) = body.char_indices().nth(MAX_CHARS) {
-            body.truncate(end);
-            body.push('…');
-        }
+        let body = text.split_whitespace().collect::<Vec<_>>().join(" ");
         Self {
             status: response.status(),
-            body,
+            location: location(&response).map(cut),
+            body: cut(body),
         }
     }
+}
+
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+fn location(response: &reqwest::Response) -> Option<String> {
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let location = response.headers().get(reqwest::header::LOCATION)?;
+    let location = String::from_utf8_lossy(location.as_bytes());
+    let url = response.url().join(&location).ok()?;
+    Some(url_for_log(url.as_str()))
+}
+
+/// The first 300 characters of `text`, with an ellipsis if there are more.
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+fn cut(mut text: String) -> String {
+    if let Some((end, _)) = text.char_indices().nth(300) {
+        text.truncate(end);
+        text.push('…');
+    }
+    text
 }
 
 #[cfg(any(
@@ -78,6 +104,9 @@ impl ErrorAnswer {
 impl std::fmt::Display for ErrorAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "HTTP {}", self.status)?;
+        if let Some(location) = &self.location {
+            write!(f, " (Location: {location})")?;
+        }
         if !self.body.is_empty() {
             write!(f, ": {}", self.body)?;
         }
@@ -121,7 +150,8 @@ mod tests {
     async fn error(answer: impl FnMut(Request) + Send + 'static) -> String {
         let url = stand_in::serve(answer);
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let client = client_builder().build().unwrap();
+        let client = client_builder().redirect(reqwest::redirect::Policy::none());
+        let client = client.build().unwrap();
         let response = client.get(url).send().await.unwrap();
         let answer = tokio::time::timeout(Duration::from_secs(10), ErrorAnswer::read(response));
         let answer = answer.await.expect("it waits for the whole body");
@@ -147,6 +177,35 @@ mod tests {
         ] {
             let body = body.to_string();
             let error = error(move |mut request| request.answer("502 Bad Gateway", "", &body));
+            assert_eq!(error.await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_the_url_that_a_redirect_leads_to() {
+        let long = format!("https://example.com/{}", "x".repeat(1000));
+        let cut = format!(
+            "HTTP 308 Permanent Redirect (Location: {}…): moved",
+            &long[..300]
+        );
+        let redirect = "308 Permanent Redirect";
+        for (status, location, expected) in [
+            (
+                redirect,
+                "https://pusher:hunter2@example.com/push?token=s3cr3t",
+                "HTTP 308 Permanent Redirect (Location: https://example.com/push): moved",
+            ),
+            (
+                redirect,
+                "//example.com/\té",
+                "HTTP 308 Permanent Redirect (Location: http://example.com/%C3%A9): moved",
+            ),
+            (redirect, &long, &cut),
+            (redirect, "http://[", "HTTP 308 Permanent Redirect: moved"),
+            ("201 Created", "/push", "HTTP 201 Created: moved"),
+        ] {
+            let headers = format!("Location: {location}\r\n");
+            let error = error(move |mut request| request.answer(status, &headers, "moved"));
             assert_eq!(error.await, expected);
         }
     }

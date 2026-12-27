@@ -321,8 +321,9 @@ mod tests {
         });
         let result = sink(&endpoint, "").await.send(&[entry()]).await;
         let error = result.expect_err("a redirected push counts as delivered");
+        let expected = format!("HTTP 302 Found (Location: {endpoint}/elsewhere)");
         assert!(
-            matches!(&error, Error::Sink(text) if text.starts_with("HTTP 302 Found")),
+            matches!(&error, Error::Sink(text) if *text == expected),
             "{error}"
         );
     }
