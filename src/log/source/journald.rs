@@ -131,7 +131,11 @@ impl JournaldSource {
             Some(cursor) => {
                 tracing::debug!(cursor = %cursor, "journald: seeking to saved cursor");
                 if let Err(e) = self.journal.seek_cursor(cursor.as_str()) {
-                    tracing::warn!(error = %e, "saved cursor not found in journal, seeking to tail");
+                    tracing::warn!(
+                        source = self.name,
+                        error = %e,
+                        "saved cursor not found in journal, seeking to tail"
+                    );
                     self.position_to_end().await?;
                 } else {
                     let advanced = self
@@ -1057,6 +1061,28 @@ mod tests {
         for saved in ["garbage", "s=\0"] {
             assert_starts_at_the_end(saved).await;
         }
+    }
+
+    #[test]
+    fn saved_cursor_that_the_journal_refuses_is_warned_about_with_the_source() {
+        if two_oldest_cursors().is_none() {
+            eprintln!("skipped: no readable system journal");
+            return;
+        }
+        let file = TestCursorFile::new("warned", Some("garbage"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let log = logged(|| {
+            runtime.block_on(start_position(&file.0));
+        });
+        let warning = "saved cursor not found in journal, seeking to tail source=\"test\"";
+        assert!(
+            log.lines()
+                .any(|line| line.starts_with("<4>") && line.contains(warning)),
+            "the log: {log}"
+        );
     }
 
     /// Asserts that a source with `saved` as its saved cursor starts from the
