@@ -392,6 +392,12 @@ pub struct LokiSinkConfig {
     pub auth: AuthConfig,
     #[serde(flatten)]
     pub tls: TlsConfig,
+    /// How long a request to Loki may take, from connecting to the end of
+    /// the answer. A request that takes longer fails and is tried again. It
+    /// has to be at least `"1s"`.
+    #[serde(deserialize_with = "deserialize_duration", default = "default_timeout")]
+    #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
+    pub timeout: DurationSetting,
     #[serde(flatten)]
     #[schemars(skip)]
     _unknown: DenyUnknownFields,
@@ -1435,6 +1441,7 @@ impl Config {
                     validate_endpoint(&ctx, &c.endpoint)?;
                     c.auth.validate(&ctx)?;
                     c.tls.validate(&ctx)?;
+                    validate_duration(&ctx, "timeout", &c.timeout)?;
                 }
             }
         }
@@ -1985,6 +1992,11 @@ endpoint = "http://127.0.0.1:3100"
                 "shipper journal",
                 &["backoff-initial", "backoff-max"],
             ),
+            (
+                "logs.shippers.journal.sink",
+                "shipper journal sink",
+                &["timeout"],
+            ),
         ];
         for (table, ctx, settings) in tables {
             for setting in settings {
@@ -2042,6 +2054,11 @@ endpoint = "http://127.0.0.1:3100"
                 "logs.shippers.journal.source",
                 "shipper journal source",
                 &["batch-wait"],
+            ),
+            (
+                "logs.shippers.journal.sink",
+                "shipper journal sink",
+                &["timeout"],
             ),
         ];
         let too_long = [

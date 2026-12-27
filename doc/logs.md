@@ -161,13 +161,6 @@ by default, has passed since its first entry. The limit in bytes keeps a
 request under what Loki takes: by default, Loki takes gRPC messages of up to
 4 MiB between its parts.
 
-### A Loki that never answers
-
-A request to Loki has no time limit of its own: a Loki that takes the
-connection and never answers holds the shipper up until it does. Nothing
-fails then, so nothing is logged, but the shipper's lag grows
-([ferrometer itself](metrics.md#ferrometer-itself)).
-
 ### A damaged cursor file
 
 If the cursor file holds something that isn't a cursor, the shipper logs

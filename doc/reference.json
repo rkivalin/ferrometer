@@ -152,6 +152,12 @@
                           "description": "A file that holds the password for Basic authentication. White space at its ends is left out. ferrometer reads it once, when it starts, and a file that it can't read stops it. Under the systemd unit, the file is a credential, as in `\"${env:CREDENTIALS_DIRECTORY}/metrics-password\"`. It takes placeholders.",
                           "type": "string"
                         },
+                        "timeout": {
+                          "$ref": "#/$defs/duration",
+                          "default": "30s",
+                          "description": "How long a request to Loki may take, from connecting to the end of the answer. A request that takes longer fails and is tried again. It has to be at least `\"1s\"`.",
+                          "pattern": "^0*[1-9][0-9]*[smh]$"
+                        },
                         "type": {
                           "const": "loki",
                           "description": "Where the sink sends.",

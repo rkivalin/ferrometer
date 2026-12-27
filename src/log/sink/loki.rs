@@ -77,6 +77,7 @@ impl LokiSink {
 
         let builder = tls::configure(http::client_builder(), &config.tls).await?;
         let client = builder
+            .timeout(*config.timeout)
             // A redirect can turn the request into a GET without its body.
             .redirect(reqwest::redirect::Policy::none())
             .build()

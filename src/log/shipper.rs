@@ -413,7 +413,9 @@ mod tests {
 
     use super::*;
     use crate::journal_log;
+    use crate::log::sink::loki::LokiSink;
     use crate::shutdown;
+    use crate::stand_in;
 
     fn entry(msg: &str) -> LogEntry {
         LogEntry {
@@ -616,6 +618,50 @@ mod tests {
             let expected = [&[WARNING; 9][..], &[ERROR, RECOVERED, WARNING]].concat();
             assert_eq!(lines, expected, "{:?}:\n{log}", answer());
         }
+    }
+
+    /// Loki takes the connection and never answers the first request.
+    #[test]
+    fn sends_again_what_loki_never_answers() {
+        let mut unanswered = Vec::new();
+        let endpoint = stand_in::serve(move |mut request| {
+            request.body();
+            if unanswered.is_empty() {
+                unanswered.push(request);
+            } else {
+                request.answer("204 No Content", "", "");
+            }
+        });
+        let config = format!("endpoint = \"{endpoint}\"\ntimeout = \"1s\"");
+        let acks = Rc::new(RefCell::new(Vec::new()));
+        let source = MockSource {
+            batches: vec![Arc::new(batch(&["a"], "c"))],
+            acks: acks.clone(),
+            ..Default::default()
+        };
+        let log = journal_log::logged_by(async {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let sink = LokiSink::new("loki", &toml::from_str(&config).unwrap()).await;
+            let shipper = Shipper::new(
+                Box::new(source),
+                Box::new(sink.unwrap()),
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+                Lag::default(),
+            );
+            let (_trigger, shutdown) = shutdown::channel();
+            tokio::time::timeout(Duration::from_secs(60), shipper.run(shutdown))
+                .await
+                .expect("the shipper waits for the answer")
+                .unwrap();
+        });
+
+        let failed = log.lines().find(|line| line.starts_with(WARNING));
+        assert!(
+            failed.is_some_and(|line| line.contains("operation timed out")),
+            "no failure that names the timeout:\n{log}"
+        );
+        assert_eq!(*acks.borrow(), ["c"]);
     }
 
     async fn run(

@@ -213,3 +213,6 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # All auth and TLS options listed above for the OTLP forwarder apply here too.
 # username = "ferrometer"
 # password-file = "${env:CREDENTIALS_DIRECTORY}/loki-password"
+#
+# Optional tuning (shown with defaults):
+# timeout = "30s"                 # HTTP request timeout

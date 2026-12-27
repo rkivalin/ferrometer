@@ -532,6 +532,12 @@ A file of the private key of `client-cert-file`, as
 A file of the certificates of authorities to trust on top of the system's,
 as [`ca-cert-file`](#metricscollectorsnameca-cert-file) is for a scraper.
 
+### `logs.shippers.<name>.sink.timeout`
+
+How long a request to Loki may take, from connecting to the end of the
+answer, as a duration. Default: `"30s"`. A request that takes longer fails
+and is tried again.
+
 ## The command line and the environment
 
 ```text
