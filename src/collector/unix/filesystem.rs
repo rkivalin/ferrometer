@@ -103,6 +103,11 @@ fn reported_mounts(
 ) -> Vec<MountInfo> {
     let mut candidates: Vec<MountInfo> = mounts
         .into_iter()
+        .map(|m| MountInfo {
+            mount_point: unescape(&m.mount_point.to_string_lossy()).into(),
+            mount_source: m.mount_source.as_deref().map(unescape),
+            ..m
+        })
         .filter(|m| !IGNORED_FS_TYPES.contains(&m.fs_type.as_str()))
         .filter(|m| type_filter.is_match(&m.fs_type))
         .filter(|m| {
@@ -126,6 +131,32 @@ fn reported_mounts(
     }
 
     candidates
+}
+
+/// Decodes the octal escapes, such as `\040` for a space, that the kernel
+/// writes in the fields of `/proc/self/mountinfo` and procfs leaves in them.
+fn unescape(field: &str) -> String {
+    let mut decoded = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(at) = rest.find('\\') {
+        decoded.push_str(&rest[..at]);
+        let code = rest
+            .get(at + 1..at + 4)
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok())
+            .filter(u8::is_ascii);
+        match code {
+            Some(byte) => {
+                decoded.push(byte.into());
+                rest = &rest[at + 4..];
+            }
+            None => {
+                decoded.push('\\');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
 }
 
 // Among mounts sharing a major:minor, the entry with root="/" is the actual
@@ -165,5 +196,32 @@ mod tests {
         );
         let types: Vec<&str> = reported.iter().map(|m| m.fs_type.as_str()).collect();
         assert_eq!(types, ["ext4"]);
+    }
+
+    #[test]
+    fn decodes_the_mount_point_and_the_source() {
+        let reported = reported(r"30 29 0:50 / /mnt/my\040disk rw - cifs //nas/shared\040files rw");
+        assert_eq!(reported[0].mount_point.to_str(), Some("/mnt/my disk"));
+        assert_eq!(
+            reported[0].mount_source.as_deref(),
+            Some("//nas/shared files")
+        );
+    }
+
+    #[test]
+    fn matches_the_mount_points_as_decoded() {
+        let line = r"30 29 8:1 / /mnt/my\040disk rw - ext4 /dev/sda1 rw";
+        let mounts = [MountInfo::from_line(line).unwrap()];
+        let mount_filter = Regex::new("^/mnt/my disk$").unwrap();
+        let all = Regex::new("").unwrap();
+        assert_eq!(reported_mounts(mounts, &mount_filter, &all, true).len(), 1);
+    }
+
+    #[test]
+    fn unescapes_each_escape_once() {
+        assert_eq!(unescape(r"/a\011b\012c\134d\043"), "/a\tb\nc\\d#");
+        assert_eq!(unescape(r"/a\134040b"), r"/a\040b");
+        assert_eq!(unescape(r"/caf\é\04"), r"/caf\é\04");
+        assert_eq!(unescape("/mnt/plain"), "/mnt/plain");
     }
 }
