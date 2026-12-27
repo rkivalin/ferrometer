@@ -13,7 +13,9 @@
 # All durations use suffix notation: "15s", "5m", "1h". The longest is a
 # year, "8760h".
 #
-# String values may contain placeholders, resolved at config load time:
+# Placeholders are replaced at the start in the settings of credentials and
+# of files, and in the values of static labels and resource attributes. Any
+# other setting keeps them as they are written:
 #   ${instance.name}    — [instance].name from this file
 #   ${version}          — ferrometer's own version
 #   ${env:VAR}          — environment variable (unset → hard error)

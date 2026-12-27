@@ -57,10 +57,10 @@ reads the configuration:
 They are taken by the settings of credentials and of files: `username`,
 `password`, `password-file`, `bearer-token`, `bearer-token-file`,
 `authorization`, `client-cert-file`, `client-key-file` and `ca-cert-file`
-wherever they are, the values of
+wherever they are, the values of `static-labels` and of
 [`resource-attributes`](#metricsforwardersnameresource-attributes), and
 [`cursor-file`](#logsshippersnamesourcecursor-file). Anywhere else, such as
-in an endpoint or a label, `${…}` stays as it is written.
+in an endpoint or the name of a label, `${…}` stays as it is written.
 
 A variable that isn't set stops `ferrometer run` with an error.
 `ferrometer config-check` doesn't look for it, so that a configuration can
@@ -116,8 +116,9 @@ For a scraper, it has to be longer than
 ### `metrics.collectors.<name>.static-labels`
 
 Labels that every metric of the collector gets, as a table of names and
-values, such as `{ job = "haproxy", role = "edge" }`. Default: none. A
-static label takes the place of a label of the same name that a metric has.
+values, such as `{ job = "haproxy", role = "edge" }`. Default: none. Their
+values take [placeholders](#placeholders). A static label takes the place of
+a label of the same name that a metric has.
 
 The settings below come with `type = "unix"`.
 
@@ -440,7 +441,8 @@ configuration with one is refused ([Labels](logs.md#labels)).
 ### `logs.shippers.<name>.source.static-labels`
 
 Labels that every entry gets, as a table of names and values, such as
-`{ job = "journal" }`. Default: none. The label `instance`, from
+`{ job = "journal" }`. Default: none. Their values take
+[placeholders](#placeholders). The label `instance`, from
 [`instance.name`](#instancename), takes the place of a static label of the
 same name, and a label from [`labels`](#logsshippersnamesourcelabels) takes
 the place of both. The names follow the rule of those of `labels`.

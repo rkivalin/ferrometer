@@ -350,10 +350,10 @@ pub struct JournaldSourceConfig {
     #[serde(default = "default_journald_labels")]
     pub labels: std::collections::BTreeMap<String, String>,
     /// Labels that every entry gets, as a table of names and values, such as
-    /// `{ job = "journal" }`. The label `instance`, from `instance.name`,
-    /// takes the place of a static label of the same name, and a label from
-    /// `labels` takes the place of both. The names follow the rule of those
-    /// of `labels`.
+    /// `{ job = "journal" }`. Their values take placeholders. The label
+    /// `instance`, from `instance.name`, takes the place of a static label of
+    /// the same name, and a label from `labels` takes the place of both. The
+    /// names follow the rule of those of `labels`.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
     /// The structured metadata that an entry takes from its fields, as a
@@ -568,10 +568,11 @@ pub struct PrometheusCollectorConfig {
     #[serde(flatten)]
     pub tls: TlsConfig,
     /// Labels that every metric of the collector gets, as a table of names
-    /// and values, such as `{ job = "haproxy", role = "edge" }`. A static
-    /// label takes the place of a label of the same name that a metric has,
-    /// whether ferrometer made it or scraped it. ferrometer adds no label of
-    /// its own, such as the name of the host.
+    /// and values, such as `{ job = "haproxy", role = "edge" }`. Their
+    /// values take placeholders. A static label takes the place of a label
+    /// of the same name that a metric has, whether ferrometer made it or
+    /// scraped it. ferrometer adds no label of its own, such as the name of
+    /// the host.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
     #[serde(flatten)]
@@ -661,10 +662,11 @@ pub struct UnixCollectorConfig {
     #[schemars(transform = sub_collector_names)]
     pub collectors: Vec<String>,
     /// Labels that every metric of the collector gets, as a table of names
-    /// and values, such as `{ job = "haproxy", role = "edge" }`. A static
-    /// label takes the place of a label of the same name that a metric has,
-    /// whether ferrometer made it or scraped it. ferrometer adds no label of
-    /// its own, such as the name of the host.
+    /// and values, such as `{ job = "haproxy", role = "edge" }`. Their
+    /// values take placeholders. A static label takes the place of a label
+    /// of the same name that a metric has, whether ferrometer made it or
+    /// scraped it. ferrometer adds no label of its own, such as the name of
+    /// the host.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
 }
@@ -699,10 +701,11 @@ pub struct InternalCollectorConfig {
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub max_runtime: DurationSetting,
     /// Labels that every metric of the collector gets, as a table of names
-    /// and values, such as `{ job = "haproxy", role = "edge" }`. A static
-    /// label takes the place of a label of the same name that a metric has,
-    /// whether ferrometer made it or scraped it. ferrometer adds no label of
-    /// its own, such as the name of the host.
+    /// and values, such as `{ job = "haproxy", role = "edge" }`. Their
+    /// values take placeholders. A static label takes the place of a label
+    /// of the same name that a metric has, whether ferrometer made it or
+    /// scraped it. ferrometer adds no label of its own, such as the name of
+    /// the host.
     #[serde(default)]
     pub static_labels: std::collections::BTreeMap<String, String>,
 }
@@ -1200,10 +1203,16 @@ impl Config {
         for (name, collector) in &mut self.metrics.collectors {
             let ctx = format!("collector {name}");
             match collector {
-                CollectorConfig::Unix(_) | CollectorConfig::Internal(_) => {}
+                CollectorConfig::Unix(c) => {
+                    replace_in_values(&ctx, "static-labels", &mut c.static_labels, replace)?;
+                }
+                CollectorConfig::Internal(c) => {
+                    replace_in_values(&ctx, "static-labels", &mut c.static_labels, replace)?;
+                }
                 CollectorConfig::Prometheus(c) => {
                     c.auth.replace_placeholders(&ctx, replace)?;
                     c.tls.replace_placeholders(&ctx, replace)?;
+                    replace_in_values(&ctx, "static-labels", &mut c.static_labels, replace)?;
                 }
             }
         }
@@ -1214,10 +1223,8 @@ impl Config {
                 ForwarderConfig::Otlphttp(c) => {
                     c.auth.replace_placeholders(&ctx, replace)?;
                     c.tls.replace_placeholders(&ctx, replace)?;
-                    for (attribute, value) in &mut c.resource_attributes {
-                        let setting = format!("resource-attributes \"{attribute}\"");
-                        replace_in(&ctx, &setting, value, replace)?;
-                    }
+                    let attributes = &mut c.resource_attributes;
+                    replace_in_values(&ctx, "resource-attributes", attributes, replace)?;
                 }
             }
         }
@@ -1227,6 +1234,7 @@ impl Config {
                 LogSourceConfig::Journald(c) => {
                     let ctx = format!("shipper {name} source");
                     replace_in_path(&ctx, "cursor-file", &mut c.cursor_file, replace)?;
+                    replace_in_values(&ctx, "static-labels", &mut c.static_labels, replace)?;
                 }
             }
             match &mut shipper.sink {
@@ -1439,6 +1447,19 @@ fn replace_in_path(ctx: &str, setting: &str, path: &mut PathBuf, replace: Replac
         .to_owned();
     replace_in(ctx, setting, &mut text, replace)?;
     *path = PathBuf::from(text);
+    Ok(())
+}
+
+/// Replaces the values of `table`, `setting` of the table that `ctx` names.
+fn replace_in_values(
+    ctx: &str,
+    setting: &str,
+    table: &mut std::collections::BTreeMap<String, String>,
+    replace: Replace,
+) -> Result<()> {
+    for (name, value) in table {
+        replace_in(ctx, &format!("{setting} \"{name}\""), value, replace)?;
+    }
     Ok(())
 }
 
@@ -1905,6 +1926,63 @@ endpoint = "http://127.0.0.1:3100"
                 &format!("resource-attributes = {{ \"host.name\" = \"{value}\" }}"),
                 &format!("forwarder local: resource-attributes \"host.name\": {message}"),
             );
+            for (table, ctx) in WITH_STATIC_LABELS {
+                assert_refused(
+                    table,
+                    &format!("static-labels = {{ host = \"{value}\" }}"),
+                    &format!("{ctx}: static-labels \"host\": {message}"),
+                );
+            }
+        }
+    }
+
+    /// The tables of `LEAST` that take static labels, with what an error
+    /// calls them.
+    const WITH_STATIC_LABELS: [(&str, &str); 4] = [
+        ("metrics.collectors.system", "collector system"),
+        ("metrics.collectors.haproxy", "collector haproxy"),
+        ("metrics.collectors.self", "collector self"),
+        ("logs.shippers.journal.source", "shipper journal source"),
+    ];
+
+    fn static_labels<'a>(
+        config: &'a Config,
+        table: &str,
+    ) -> &'a std::collections::BTreeMap<String, String> {
+        match table.strip_prefix("metrics.collectors.") {
+            Some(name) => match &config.metrics.collectors[name] {
+                CollectorConfig::Unix(c) => &c.static_labels,
+                CollectorConfig::Prometheus(c) => &c.static_labels,
+                CollectorConfig::Internal(c) => &c.static_labels,
+            },
+            None => {
+                let LogSourceConfig::Journald(c) = &config.logs.shippers["journal"].source;
+                &c.static_labels
+            }
+        }
+    }
+
+    #[test]
+    fn replaces_the_placeholders_in_the_values_of_static_labels() {
+        for (table, _) in WITH_STATIC_LABELS {
+            let text = with(
+                table,
+                "static-labels = { host = \"${instance.name}\", job = \"on ${instance.name}\" }",
+            );
+            let journald = "type = \"journald\"\n";
+            let text = text.replacen(journald, &format!("{journald}cursor-file = \"/c\"\n"), 1);
+            let mut config = Config::parse(&text).unwrap();
+            assert_eq!(
+                static_labels(&config, table)["host"],
+                "${instance.name}",
+                "[{table}] as config-check reads it"
+            );
+            config
+                .replace_placeholders(&|text| expand_placeholders(text, "myhost"))
+                .unwrap();
+            let labels = static_labels(&config, table);
+            assert_eq!(labels["host"], "myhost", "[{table}] as run reads it");
+            assert_eq!(labels["job"], "on myhost", "[{table}] as run reads it");
         }
     }
 

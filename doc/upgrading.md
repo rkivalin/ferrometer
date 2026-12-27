@@ -41,6 +41,18 @@ but an older version refuses the settings that it doesn't know.
 
 ## What an upgrade asks
 
+### After 1.109
+
+An upgrade from `1.109` or older:
+
+- **The values of static labels take placeholders**, of a collector and of a
+  journal source alike. A label with `${instance.name}`, `${version}` or
+  `${env:VAR}` gets what it stands for, where it was sent as it is written:
+  change a query, dashboard or rule that matches the old value. Set each such
+  variable for the service: one that isn't set stops `ferrometer run`, and
+  `ferrometer config-check` doesn't see it. A label with any other `${…}` is
+  refused, and `config-check` of the new version names it.
+
 ### After 1.98
 
 An upgrade from `1.98` or older:

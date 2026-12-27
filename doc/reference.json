@@ -236,7 +236,7 @@
                             "type": "string"
                           },
                           "default": {},
-                          "description": "Labels that every entry gets, as a table of names and values, such as `{ job = \"journal\" }`. The label `instance`, from `instance.name`, takes the place of a static label of the same name, and a label from `labels` takes the place of both. The names follow the rule of those of `labels`.",
+                          "description": "Labels that every entry gets, as a table of names and values, such as `{ job = \"journal\" }`. Their values take placeholders. The label `instance`, from `instance.name`, takes the place of a static label of the same name, and a label from `labels` takes the place of both. The names follow the rule of those of `labels`.",
                           "type": "object"
                         },
                         "type": {
@@ -352,7 +352,7 @@
                         "type": "string"
                       },
                       "default": {},
-                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
+                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. Their values take placeholders. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
                       "type": "object"
                     },
                     "type": {
@@ -436,7 +436,7 @@
                         "type": "string"
                       },
                       "default": {},
-                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
+                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. Their values take placeholders. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
                       "type": "object"
                     },
                     "type": {
@@ -481,7 +481,7 @@
                         "type": "string"
                       },
                       "default": {},
-                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
+                      "description": "Labels that every metric of the collector gets, as a table of names and values, such as `{ job = \"haproxy\", role = \"edge\" }`. Their values take placeholders. A static label takes the place of a label of the same name that a metric has, whether ferrometer made it or scraped it. ferrometer adds no label of its own, such as the name of the host.",
                       "type": "object"
                     },
                     "type": {
