@@ -10,6 +10,7 @@ use crate::collector::families::{SCRAPE_DURATION_SECONDS, SCRAPE_SAMPLES_SCRAPED
 use crate::collector::label_cache::LabelCache;
 use crate::config::PrometheusCollectorConfig;
 use crate::error::{Error, Result};
+use crate::http;
 use crate::signal::{Labels, Metric, MetricType};
 use crate::tls;
 
@@ -33,7 +34,7 @@ impl PrometheusScraper {
     pub async fn new(name: &str, config: &PrometheusCollectorConfig) -> Result<Self> {
         let auth_header = auth::resolve_header(&format!("collector {name}"), &config.auth).await?;
 
-        let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
+        let builder = tls::configure(http::client_builder(), &config.tls).await?;
         let client = builder
             .timeout(*config.scrape_timeout)
             .build()

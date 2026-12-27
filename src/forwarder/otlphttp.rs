@@ -16,6 +16,7 @@ use crate::auth;
 use crate::config::{Compression, OtlphttpForwarderConfig};
 use crate::error::{Error, Result};
 use crate::forwarder::Forwarder;
+use crate::http;
 use crate::proto::opentelemetry::proto::{
     collector::metrics::v1::ExportMetricsServiceRequest,
     common::v1::{AnyValue, KeyValue, any_value},
@@ -68,7 +69,7 @@ impl OtlphttpForwarder {
             format!("{endpoint}/v1/metrics")
         };
 
-        let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
+        let builder = tls::configure(http::client_builder(), &config.tls).await?;
         let client = builder
             .timeout(*config.timeout)
             // A redirect can turn the request into a GET without its body.

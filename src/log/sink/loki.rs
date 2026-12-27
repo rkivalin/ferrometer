@@ -7,6 +7,7 @@ use prost::Message as _;
 use crate::auth;
 use crate::config::LokiSinkConfig;
 use crate::error::{Error, Result};
+use crate::http;
 use crate::log::sink::Sink;
 use crate::log::source::LogEntry;
 use crate::tls;
@@ -72,7 +73,7 @@ impl LokiSink {
 
         let endpoint = normalize_endpoint(&config.endpoint);
 
-        let builder = tls::configure(reqwest::Client::builder(), &config.tls).await?;
+        let builder = tls::configure(http::client_builder(), &config.tls).await?;
         let client = builder
             // A redirect can turn the request into a GET without its body.
             .redirect(reqwest::redirect::Policy::none())

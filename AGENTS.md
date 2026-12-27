@@ -51,7 +51,8 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   `#[schemars(...)]` says what serde's attributes don't, such as a
   duration's text. `auth.rs` makes the `Authorization` header from those
   settings, and `tls.rs` adds the client certificate and the authorities to
-  trust, for every HTTP client.
+  trust, for every HTTP client. `http.rs` has the rest of what those
+  clients share.
 - `pipeline.rs` runs each collector of `collector/` every `interval`, for
   no longer than its `max-runtime`, joins the collections that run at the
   same time into one batch, and hands each batch to every forwarder of

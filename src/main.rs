@@ -9,6 +9,12 @@ mod collector;
 mod config;
 mod error;
 mod forwarder;
+#[cfg(any(
+    feature = "forwarder-otlphttp",
+    feature = "collector-prometheus",
+    all(feature = "log-source-journald-systemd", feature = "log-sink-loki")
+))]
+mod http;
 mod journal_log;
 mod lag;
 #[cfg(all(feature = "log-source-journald-systemd", feature = "log-sink-loki"))]
