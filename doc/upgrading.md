@@ -69,6 +69,11 @@ An upgrade from `1.109` or older:
   the redirect leads to before the upgrade. One that is left logs
   `forward failed` or `log ship failed` with the status, such as `HTTP 308`,
   and that URL, and delivers nothing.
+- **A password or a token in a URL was in the log.** An older version could
+  log the URL of a scraper, a forwarder or a log sink with the password or
+  the token in it, and a log shipper sent those lines on to Loki. Where a URL
+  holds one, change it after the upgrade if others can read the journal or
+  Loki.
 
 ### After 1.98
 
