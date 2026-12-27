@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use systemd::journal::{Journal, JournalRecord, OpenOptions};
 use tokio::io::unix::AsyncFd;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::config::JournaldSourceConfig;
@@ -90,10 +93,7 @@ impl JournaldSource {
         let async_fd = unsafe { AsyncFd::register(JournalFdRef(fd)) }
             .map_err(|e| Error::Source(format!("register journal fd: {e}")))?;
 
-        let cursor_file = CursorFile {
-            path: config.cursor_file.clone(),
-            dirty: false,
-        };
+        let cursor_file = CursorFile::new(config.cursor_file.clone());
         let last_acked = read_saved_cursor(name, &cursor_file.path)?;
 
         // Merge config static_labels with any extras passed from main
@@ -122,13 +122,13 @@ impl JournaldSource {
         })
     }
 
-    fn position_to_start(&mut self) -> Result<()> {
+    async fn position_to_start(&mut self) -> Result<()> {
         match &self.last_acked {
             Some(cursor) => {
                 tracing::debug!(cursor = %cursor, "journald: seeking to saved cursor");
                 if let Err(e) = self.journal.seek_cursor(cursor.as_str()) {
                     tracing::warn!(error = %e, "saved cursor not found in journal, seeking to tail");
-                    self.position_to_end()?;
+                    self.position_to_end().await?;
                 } else {
                     let advanced = self
                         .journal
@@ -161,7 +161,7 @@ impl JournaldSource {
             }
             None => {
                 tracing::debug!("journald: no saved cursor, seeking to tail");
-                self.position_to_end()?;
+                self.position_to_end().await?;
             }
         }
         self.positioned = true;
@@ -174,7 +174,7 @@ impl JournaldSource {
     ///
     /// The place is saved, so that a restart before the first ack goes on
     /// from it. An empty journal has none to save.
-    fn position_to_end(&mut self) -> Result<()> {
+    async fn position_to_end(&mut self) -> Result<()> {
         self.journal
             .seek_tail()
             .map_err(|e| Error::Source(format!("seek_tail: {e}")))?;
@@ -188,8 +188,8 @@ impl JournaldSource {
                 .journal
                 .cursor()
                 .map_err(|e| Error::Source(format!("cursor after seek_tail: {e}")))?;
-            self.cursor_file.persist(&self.name, &cursor);
-            self.last_acked = Some(cursor);
+            let cursor = self.last_acked.insert(cursor);
+            self.cursor_file.persist(&self.name, cursor).await;
         }
         Ok(())
     }
@@ -308,7 +308,7 @@ impl JournaldSource {
     /// back from the next call if it was not a one-off.
     async fn build_batch(&mut self) -> Result<Batch> {
         if !self.positioned {
-            self.position_to_start()?;
+            self.position_to_start().await?;
         }
 
         let mut batch = Batch::default();
@@ -351,7 +351,7 @@ impl JournaldSource {
                     r = self.wait_for_journal_event() => r?,
                     _ = tokio::time::sleep_until(cursor_retry_at) => {
                         if let Some(cursor) = &self.last_acked {
-                            self.cursor_file.persist(&self.name, cursor);
+                            self.cursor_file.persist(&self.name, cursor).await;
                         }
                         cursor_retry_at = Instant::now() + CURSOR_RETRY_INTERVAL;
                         continue;
@@ -391,14 +391,48 @@ struct CursorFile {
     /// The last write failed, so the file is older than the in-memory
     /// cursor.
     dirty: bool,
+    /// The write that `persist` waits for. It is still here after a
+    /// `persist` that was dropped before its end, and may still be running.
+    writing: Option<oneshot::Receiver<Result<()>>>,
 }
 
 impl CursorFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            dirty: false,
+            writing: None,
+        }
+    }
+
     /// Bring the file up to `cursor`. Failures are logged on state
     /// transitions only: `warn` when writes start failing, `info` when they
     /// work again, `debug` for each repeat in between.
-    fn persist(&mut self, source: &str, cursor: &str) {
-        match self.write(cursor) {
+    ///
+    /// The write has a thread of its own, so that a disk that is slow or
+    /// hangs holds up the caller alone, and the calls that hang on tokio's
+    /// blocking pool, such as a statvfs on a dead mount, don't hold up the
+    /// write. One write runs at a time, as they share the temporary file:
+    /// what a dropped call has left running ends first.
+    async fn persist(&mut self, source: &str, cursor: &str) {
+        if let Some(writing) = &mut self.writing {
+            let _ = writing.await;
+        }
+        self.writing = None;
+        let failed = |source| Error::FileWrite {
+            path: self.path.clone(),
+            source,
+        };
+        let result = match start_write(self.path.clone(), cursor.to_string()) {
+            Ok(writing) => self
+                .writing
+                .insert(writing)
+                .await
+                .unwrap_or_else(|_| Err(failed(std::io::Error::other("the write panicked")))),
+            Err(e) => Err(failed(e)),
+        };
+        self.writing = None;
+        match result {
             Ok(()) => {
                 if self.dirty {
                     tracing::info!(
@@ -426,26 +460,59 @@ impl CursorFile {
         }
     }
 
-    fn write(&self, cursor: &str) -> Result<()> {
-        if let Some(parent) = self.path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| Error::FileWrite {
-                path: parent.to_path_buf(),
-                source: e,
-            })?;
-        }
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, cursor).map_err(|e| Error::FileWrite {
+    /// Whether the file may be older than the in-memory cursor.
+    fn is_behind(&self) -> bool {
+        self.dirty || self.writing.is_some()
+    }
+}
+
+/// Replace the file at `path` with one that holds `cursor`, on a new thread,
+/// which gives the result.
+fn start_write(path: PathBuf, cursor: String) -> std::io::Result<oneshot::Receiver<Result<()>>> {
+    let (done, writing) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("cursor-write".to_string())
+        .spawn(move || {
+            let _ = done.send(replace_cursor(&path, &cursor));
+        })?;
+    Ok(writing)
+}
+
+/// The file that a write of the cursor file `path` makes before it takes that
+/// one's place.
+fn temporary_file(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
+}
+
+/// Replace the file at `path` with one that holds `cursor`. Its data is on the
+/// disk before it takes the place of the old one: a power loss leaves one of
+/// the two, never an empty file.
+fn replace_cursor(path: &Path, cursor: &str) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| Error::FileWrite {
+            path: parent.to_path_buf(),
+            source: e,
+        })?;
+    }
+    let tmp = temporary_file(path);
+    File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(cursor.as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|e| Error::FileWrite {
             path: tmp.clone(),
             source: e,
         })?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| Error::FileWrite {
-            path: self.path.clone(),
-            source: e,
-        })?;
-        Ok(())
-    }
+    std::fs::rename(&tmp, path).map_err(|e| Error::FileWrite {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    Ok(())
 }
 
 #[async_trait(?Send)]
@@ -508,16 +575,16 @@ impl Source for JournaldSource {
         // `CursorFile` for why a failed write must not hold up delivery.
         self.last_acked = Some(cursor.clone());
         self.in_flight = None;
-        self.cursor_file.persist(&self.name, cursor);
+        self.cursor_file.persist(&self.name, cursor).await;
         Ok(())
     }
 
     async fn close(&mut self) {
-        if !self.cursor_file.dirty {
+        if !self.cursor_file.is_behind() {
             return;
         }
         if let Some(cursor) = &self.last_acked {
-            self.cursor_file.persist(&self.name, cursor);
+            self.cursor_file.persist(&self.name, cursor).await;
         }
         if self.cursor_file.dirty {
             tracing::warn!(
@@ -559,24 +626,23 @@ fn read_saved_cursor(source: &str, path: &PathBuf) -> Result<Option<Cursor>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Command;
+    use std::sync::mpsc;
 
     use super::*;
     use crate::config::DurationSetting;
     use crate::journal_log::logged;
 
-    #[test]
-    fn failed_cursor_write_leaves_file_behind_until_a_later_write_succeeds() {
+    #[tokio::test]
+    async fn failed_cursor_write_leaves_file_behind_until_a_later_write_succeeds() {
         let dir =
             std::env::temp_dir().join(format!("ferrometer-cursor-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("journal.cursor");
-        let mut file = CursorFile {
-            path: path.clone(),
-            dirty: false,
-        };
+        let mut file = CursorFile::new(path.clone());
 
-        file.persist("test", "c1");
+        file.persist("test", "c1").await;
         assert!(!file.dirty);
         assert_eq!(
             read_saved_cursor("test", &path).unwrap().as_deref(),
@@ -585,9 +651,9 @@ mod tests {
 
         // A directory where the tmp file goes makes the write fail, standing
         // in for a full disk.
-        let tmp = path.with_extension("tmp");
+        let tmp = temporary_file(&path);
         std::fs::create_dir(&tmp).unwrap();
-        file.persist("test", "c2");
+        file.persist("test", "c2").await;
         assert!(file.dirty);
         assert_eq!(
             read_saved_cursor("test", &path).unwrap().as_deref(),
@@ -595,7 +661,7 @@ mod tests {
         );
 
         std::fs::remove_dir(&tmp).unwrap();
-        file.persist("test", "c3");
+        file.persist("test", "c3").await;
         assert!(!file.dirty);
         assert_eq!(
             read_saved_cursor("test", &path).unwrap().as_deref(),
@@ -621,6 +687,129 @@ mod tests {
                 log.is_empty(),
                 !warned,
                 "the log for a file with {saved:?}: {log:?}"
+            );
+        }
+    }
+
+    /// Makes a write of a cursor file hang, as on a disk that doesn't answer:
+    /// its temporary file is a pipe that is full and that nothing reads. The
+    /// write ends with an error when this is dropped, and after 10 seconds, so
+    /// that a write that holds the test's own thread fails the test rather
+    /// than hanging it.
+    struct HangingWrite {
+        tmp: PathBuf,
+        _held: mpsc::Sender<()>,
+    }
+
+    impl HangingWrite {
+        fn new(cursor_file: &Path) -> Self {
+            let tmp = temporary_file(cursor_file);
+            let made = Command::new("mkfifo").arg(&tmp).status().unwrap();
+            assert!(made.success());
+            let mut pipe = File::options()
+                .read(true)
+                .write(true)
+                .custom_flags(nix::libc::O_NONBLOCK)
+                .open(&tmp)
+                .unwrap();
+            while pipe.write(&[0; 4096]).is_ok() {}
+            let (held, released) = mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let _ = released.recv_timeout(Duration::from_secs(10));
+                drop(pipe);
+            });
+            Self { tmp, _held: held }
+        }
+
+        /// Lets the next writes go to a file. The one that hangs still does.
+        fn mend(&self) {
+            std::fs::remove_file(&self.tmp).unwrap();
+        }
+    }
+
+    /// Whether `wait` goes on for longer than a write that doesn't hang.
+    async fn hangs(wait: impl Future) -> bool {
+        tokio::time::timeout(Duration::from_millis(300), wait)
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn cursor_write_that_hangs_holds_up_only_the_writes_after_it() {
+        let saved = TestCursorFile::new("hanging", Some("c0"));
+        let mut file = CursorFile::new(saved.0.clone());
+        let write = HangingWrite::new(&saved.0);
+        assert!(
+            hangs(file.persist("test", "c1")).await,
+            "the write held the thread of the other tasks"
+        );
+        assert!(file.is_behind());
+
+        write.mend();
+        assert!(
+            hangs(file.persist("test", "c2")).await,
+            "a second write ran beside the one that hangs"
+        );
+        assert!(file.is_behind());
+
+        drop(write);
+        file.persist("test", "c3").await;
+        assert!(!file.is_behind());
+        assert_eq!(
+            read_saved_cursor("test", &saved.0).unwrap().as_deref(),
+            Some("c3")
+        );
+    }
+
+    #[test]
+    fn cursor_write_does_not_wait_for_the_calls_of_the_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let saved = TestCursorFile::new("pool", None);
+        let mut file = CursorFile::new(saved.0.clone());
+        // Dropped before the runtime, whose end waits for the call.
+        let (_held, released) = mpsc::channel::<()>();
+        runtime.spawn_blocking(move || released.recv());
+        let written = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), file.persist("test", "c1")).await
+        });
+        assert!(written.is_ok(), "the write waits for the blocking pool");
+        assert!(!file.is_behind());
+    }
+
+    #[tokio::test]
+    async fn cursor_files_of_one_stem_are_written_at_the_same_time() {
+        let saved = TestCursorFile::new("stem", None);
+        let cursor_file = |extension| CursorFile::new(saved.0.with_extension(extension));
+        let (mut system, mut audit) = (cursor_file("system"), cursor_file("audit"));
+        let write = HangingWrite::new(&system.path);
+        assert!(
+            hangs(system.persist("system", "c1")).await,
+            "the write held the thread of the other tasks"
+        );
+
+        let written = tokio::time::timeout(Duration::from_secs(5), audit.persist("audit", "c2"));
+        assert!(
+            written.await.is_ok(),
+            "the write of one file waits for that of the other"
+        );
+        assert!(!audit.is_behind());
+        assert_eq!(
+            read_saved_cursor("audit", &audit.path).unwrap().as_deref(),
+            Some("c2")
+        );
+
+        write.mend();
+        drop(write);
+        system.persist("system", "c3").await;
+        for (file, cursor) in [(&system, "c3"), (&audit, "c2")] {
+            assert!(!file.is_behind());
+            assert_eq!(
+                read_saved_cursor("test", &file.path).unwrap().as_deref(),
+                Some(cursor)
             );
         }
     }
@@ -706,9 +895,9 @@ mod tests {
 
     /// The cursor of the entry that a source stands on once it has started
     /// with the cursor file `cursor_file`, or `None` when it stands on none.
-    fn start_position(cursor_file: &Path) -> Option<Cursor> {
+    async fn start_position(cursor_file: &Path) -> Option<Cursor> {
         let mut source = source_with(cursor_file);
-        source.position_to_start().unwrap();
+        source.position_to_start().await.unwrap();
         source.journal.cursor().ok()
     }
 
@@ -739,19 +928,19 @@ mod tests {
             return;
         }
         for saved in ["garbage", "s=\0"] {
-            assert_starts_at_the_end(saved);
+            assert_starts_at_the_end(saved).await;
         }
     }
 
     /// Asserts that a source with `saved` as its saved cursor starts from the
     /// entry that one without a cursor starts from.
-    fn assert_starts_at_the_end(saved: &str) {
-        let start = |saved| start_position(&TestCursorFile::new("refused", saved).0);
+    async fn assert_starts_at_the_end(saved: &str) {
+        let start = async |saved| start_position(&TestCursorFile::new("refused", saved).0).await;
         // The host may log between two starts, which moves the end.
         for _ in 0..100 {
-            let end = start(None);
-            let refused = start(Some(saved));
-            if start(None) == end {
+            let end = start(None).await;
+            let refused = start(Some(saved)).await;
+            if start(None).await == end {
                 assert_eq!(refused, end, "the start after {saved:?}");
                 return;
             }
@@ -767,14 +956,16 @@ mod tests {
         }
         for saved in [None, Some("garbage")] {
             let file = TestCursorFile::new("restart", saved);
-            let end = start_position(&file.0).expect("an entry at the end of the journal");
+            let end = start_position(&file.0)
+                .await
+                .expect("an entry at the end of the journal");
             assert_eq!(
                 read_saved_cursor("test", &file.0).unwrap().as_ref(),
                 Some(&end),
                 "the cursor file after a start with {saved:?}"
             );
             assert_eq!(
-                start_position(&file.0),
+                start_position(&file.0).await,
                 Some(end),
                 "the restart after a start with {saved:?}"
             );
@@ -788,10 +979,10 @@ mod tests {
             return;
         }
         let file = TestCursorFile::new("later", None);
-        let tmp = file.0.with_extension("tmp");
+        let tmp = temporary_file(&file.0);
         std::fs::create_dir(&tmp).unwrap();
         let mut source = source_with(&file.0);
-        source.position_to_start().unwrap();
+        source.position_to_start().await.unwrap();
         let end = source.journal.cursor().unwrap();
         assert_eq!(read_saved_cursor("test", &file.0).unwrap(), None);
 
@@ -801,6 +992,31 @@ mod tests {
             read_saved_cursor("test", &file.0).unwrap(),
             Some(end),
             "the cursor file after a write that works again"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_at_the_end_of_the_journal_that_a_stop_interrupts_is_saved_by_close() {
+        if two_oldest_cursors().is_none() {
+            eprintln!("skipped: no readable system journal");
+            return;
+        }
+        let file = TestCursorFile::new("interrupted", None);
+        let write = HangingWrite::new(&file.0);
+        let mut source = source_with(&file.0);
+        assert!(
+            hangs(source.peek_batch()).await,
+            "the write held the thread of the other tasks"
+        );
+        let end = source.journal.cursor().unwrap();
+
+        write.mend();
+        drop(write);
+        source.close().await;
+        assert_eq!(
+            read_saved_cursor("test", &file.0).unwrap(),
+            Some(end),
+            "the cursor file after the stop"
         );
     }
 }
