@@ -90,9 +90,10 @@ An upgrade from `1.98` or older:
     `MemoryMax` of the unit that is below what it needs now
     ([Memory](production.md#memory)).
   - [`buffer-max-metrics`](configuration.md#metricsforwardersnamebuffer-max-metrics)
-    of each forwarder, 100 000 by default. It has to be at least what the
-    collectors give at one time, as otherwise all of that is dropped,
-    without a log line. The buffer also covers a shorter outage now.
+    of each forwarder, 100 000 by default. Where it is less than what the
+    collectors give at one time, a request that fails is soon lost, as the
+    buffer then holds the last collection alone. The buffer also covers a
+    shorter outage now.
 - **A scraper reads the labels of a sample as the text format defines
   them.** Before, a value with a comma was cut, a label with an equals sign
   in its value was dropped, the escapes `\\`, `\"` and `\n` weren't

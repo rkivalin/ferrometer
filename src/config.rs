@@ -764,8 +764,9 @@ pub struct OtlphttpForwarderConfig {
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub timeout: DurationSetting,
     /// How many metrics the forwarder holds while they wait to be sent.
-    /// Past it, the oldest batches are dropped, without a log line. Each
-    /// metric in the buffer takes about 60 bytes.
+    /// Past it, the oldest batches are dropped, and the newest one always
+    /// stays, also where it is larger on its own. Each metric in the buffer
+    /// takes about 60 bytes.
     #[serde(default = "default_buffer_max_metrics")]
     #[schemars(range(min = 1))]
     pub buffer_max_metrics: usize,

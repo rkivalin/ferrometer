@@ -103,6 +103,10 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # ferrometer itself. Gives ferrometer_log_shipper_lag_seconds, with
 # shipper="<name>" for each log shipper: the age of the oldest entry that Loki
 # hasn't taken yet, or 0. One that stays high means that logs don't arrive.
+# With forwarder="<name>" for each forwarder, it gives the metrics that wait
+# to be sent, ferrometer_forwarder_buffered_metrics, those that were lost,
+# ferrometer_forwarder_dropped_metrics_total, and the requests that failed,
+# ferrometer_forwarder_failed_requests_total.
 #
 # [metrics.collectors.self]
 # type = "internal"
@@ -138,9 +142,10 @@ collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "l
 # compression = "gzip"            # "gzip" or "none"
 # timeout = "30s"                 # HTTP request timeout
 # buffer-max-metrics = 100000     # ring buffer cap; oldest batches drop on
-#                                 # overflow. The default takes about 6 MB when
-#                                 # full, and lasts about 28 minutes of an outage
-#                                 # with 900 metrics every 15 seconds.
+#                                 # overflow, never the newest. The default
+#                                 # takes about 6 MB when full, and lasts about
+#                                 # 28 minutes of an outage with 900 metrics
+#                                 # every 15 seconds.
 # request-max-metrics = 10000     # cap on metrics merged into a single OTLP request
 # backoff-initial = "1s"          # exponential backoff for failed deliveries;
 # backoff-max = "5m"              # doubles per consecutive failure up to backoff-max.

@@ -320,13 +320,13 @@ fails and is tried again.
 ### `metrics.forwarders.<name>.buffer-max-metrics`
 
 How many metrics the forwarder holds while they wait to be sent, as a
-whole number above 0. Default: `100000`. Past it, the oldest are dropped,
-without a log line ([When the receiver is
-down](production.md#when-the-receiver-is-down)).
+whole number above 0. Default: `100000`. Past it, the oldest are dropped
+([When the receiver is down](production.md#when-the-receiver-is-down)).
 
 What the collectors give at one time goes into the buffer together, and is
-dropped together. Where it is more than this number, all of it is dropped,
-with what waits in the buffer, and nothing of it reaches the receiver.
+dropped together. What they gave last always stays: where it is more than
+this number, the buffer holds it alone, until it is sent or the next takes
+its place.
 
 ### `metrics.forwarders.<name>.request-max-metrics`
 

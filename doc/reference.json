@@ -552,7 +552,7 @@
                     },
                     "buffer-max-metrics": {
                       "default": 100000,
-                      "description": "How many metrics the forwarder holds while they wait to be sent. Past it, the oldest batches are dropped, without a log line. Each metric in the buffer takes about 60 bytes.",
+                      "description": "How many metrics the forwarder holds while they wait to be sent. Past it, the oldest batches are dropped, and the newest one always stays, also where it is larger on its own. Each metric in the buffer takes about 60 bytes.",
                       "format": "uint",
                       "minimum": 1,
                       "type": "integer"
@@ -1767,6 +1767,30 @@
       ],
       "name": "ferrometer_log_shipper_lag_seconds",
       "type": "gauge"
+    },
+    {
+      "help": "The metrics that wait to be sent, those of a request in flight among them.",
+      "labels": [
+        "forwarder"
+      ],
+      "name": "ferrometer_forwarder_buffered_metrics",
+      "type": "gauge"
+    },
+    {
+      "help": "The metrics that were lost because the buffer was full, or because the receiver refused their request with `400`, `413` or `422`.",
+      "labels": [
+        "forwarder"
+      ],
+      "name": "ferrometer_forwarder_dropped_metrics_total",
+      "type": "counter"
+    },
+    {
+      "help": "The requests that failed, for whatever reason.",
+      "labels": [
+        "forwarder"
+      ],
+      "name": "ferrometer_forwarder_failed_requests_total",
+      "type": "counter"
     }
   ],
   "name": "ferrometer",

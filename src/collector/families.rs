@@ -274,6 +274,13 @@ families! {
     FERROMETER_LOG_SHIPPER_LAG_SECONDS: Gauge "ferrometer_log_shipper_lag_seconds" ["shipper"]
         "The age of the oldest entry that the log shipper has read and its sink hasn't taken, \
          or whose place in the journal is still being saved, in seconds, `0` when there is none.",
+    FERROMETER_FORWARDER_BUFFERED_METRICS: Gauge "ferrometer_forwarder_buffered_metrics" ["forwarder"]
+        "The metrics that wait to be sent, those of a request in flight among them.",
+    FERROMETER_FORWARDER_DROPPED_METRICS_TOTAL: Counter "ferrometer_forwarder_dropped_metrics_total" ["forwarder"]
+        "The metrics that were lost because the buffer was full, or because the receiver refused \
+         their request with `400`, `413` or `422`.",
+    FERROMETER_FORWARDER_FAILED_REQUESTS_TOTAL: Counter "ferrometer_forwarder_failed_requests_total" ["forwarder"]
+        "The requests that failed, for whatever reason.",
 }
 
 /// The families of each sub-collector of the system collector, by its name

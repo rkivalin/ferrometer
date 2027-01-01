@@ -178,19 +178,19 @@ series every 15 seconds, 3600 a minute, the default 100 000 last about 28
 minutes. `ferrometer run -v` logs how many each collection gives, as
 `collected collector=system count=873`.
 
-Once the buffer is full, the oldest metrics are dropped to make room,
-without a log line: what is kept is the end of the outage. The forwarder
-tries again after a wait that grows to
+Once the buffer is full, the oldest metrics are dropped to make room: what
+is kept is the end of the outage. The log says so once when it begins, and
+once when it is over, with how many were lost. The forwarder tries again
+after a wait that grows to
 [`backoff-max`](configuration.md#metricsforwardersnamebackoff-max), 5
 minutes by default, so it can take that long to notice that the receiver is
 back. Then it sends the buffer, oldest first.
 
-A forwarder treats every answer other than 2xx alike, as a reason to send
-the same request again later. A receiver that refuses a request for what
-it holds, with a 4xx status, such as samples older than it takes, gets it
-again and again, and the requests behind it wait, until the buffer
-overflows and drops it. `forward failed` with `HTTP 4` in its error is the
-sign of it.
+A receiver that answers `400`, `413` or `422` refuses a request for what it
+holds, such as samples older than it takes. The forwarder drops the metrics
+of that request, logs `receiver refused metrics, dropping them` at `error`,
+and goes on with the next one. After every other answer than 2xx, such as
+`401` for a wrong password, it sends the same request again later.
 
 ### Logs
 
@@ -234,7 +234,9 @@ send, and on Ctrl-C:
 - Each forwarder makes one last request, with the oldest metrics of its
   buffer, up to
   [`request-max-metrics`](configuration.md#metricsforwardersnamerequest-max-metrics).
-  The rest of its buffer is lost, and so is that request if it fails.
+  The rest of its buffer is lost, and so is that request if it fails. The
+  log says how many, as `metrics not sent before the stop are lost` at
+  `warn`.
 - Each shipper goes on after the restart from where it was, and sends a
   batch again that Loki hadn't taken ([The cursor](logs.md#the-cursor)).
 
@@ -268,13 +270,15 @@ Environment=RUST_LOG=ferrometer=debug
 
 Restart ferrometer for it to take effect.
 
-A log shipper that falls behind shows in a metric too, with a collector of
-`type = "internal"` ([ferrometer itself](metrics.md#ferrometer-itself)). The
-lines to watch:
+A log shipper that falls behind and a forwarder that loses metrics show in
+metrics too, with a collector of `type = "internal"` ([ferrometer
+itself](metrics.md#ferrometer-itself)). The lines to watch:
 
 | The log says | Level | What to do |
 | ------------ | ----- | ---------- |
-| `forward failed` | `warn` | The request is sent again. If the line keeps coming, bring the receiver back before the buffer is full, or see to what it refuses ([Metrics](#metrics)). |
+| `forward failed` | `warn` | The request is sent again. If the line keeps coming, bring the receiver back before the buffer is full, or correct what its answer in `error` names, such as a wrong password ([Metrics](#metrics)). |
+| `receiver refused metrics, dropping them` | `error` | The metrics of that request are lost, as many as `metrics` says. Correct what the receiver's answer in `error` names, such as a limit of the receiver. For `413`, lower [`request-max-metrics`](configuration.md#metricsforwardersnamerequest-max-metrics), or raise the size of a request that the receiver, or a proxy in front of it, takes. |
+| `buffer is full, dropping the oldest metrics` | `warn` | Bring the receiver back. `buffer stopped dropping metrics` at `warn` says how many were lost, once it is over or ferrometer stops. To cover a longer outage, raise [`buffer-max-metrics`](configuration.md#metricsforwardersnamebuffer-max-metrics). |
 | `log ship failed` | `warn` | Nothing, unless it goes on: the batch is sent again. |
 | `log ship keeps failing` | `error` | See what Loki's answer says. The shipper ships nothing newer until Loki takes the batch ([Logs](#logs)). `log shipper recovered` at `info` says that it is over. |
 | `sink rejected entries as invalid; dropping them (valid entries in the request were still ingested)` | `error` | The entries that Loki refused with `400` are lost. Correct what its message names, such as a limit of Loki or the shipper's labels ([When Loki refuses a batch](logs.md#when-loki-refuses-a-batch)). |

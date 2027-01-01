@@ -307,11 +307,16 @@ is none unless the configuration has one:
 type = "internal"
 ```
 
-It gives one metric:
+It gives these metrics:
 
 | Metric | Type | Labels | What |
 | ------ | ---- | ------ | ---- |
 | `ferrometer_log_shipper_lag_seconds` | gauge | `shipper` | the age of the oldest entry that the log shipper has read and Loki hasn't taken, or whose place in the journal is still being saved, `0` when there is none |
+| `ferrometer_forwarder_buffered_metrics` | gauge | `forwarder` | the metrics that wait to be sent, those of a request in flight among them |
+| `ferrometer_forwarder_dropped_metrics_total` | counter | `forwarder` | the metrics that were lost because the buffer was full, or because the receiver refused their request with `400`, `413` or `422` |
+| `ferrometer_forwarder_failed_requests_total` | counter | `forwarder` | the requests that failed, for whatever reason |
+
+### The lag of a log shipper
 
 There is a series for each [log shipper](logs.md), with the name of its
 table in `shipper`. While Loki is down, never answers, or keeps refusing the
@@ -328,6 +333,20 @@ min_over_time(ferrometer_log_shipper_lag_seconds[5m]) > 600
 The lag doesn't show a journal that can't be read, from which the shipper
 gets no entries: that is `log source read failed` in [ferrometer's own
 log](production.md#ferrometers-own-log).
+
+### What a forwarder loses
+
+There is a series for each forwarder, with the name of its table in
+`forwarder`. In PromQL, this finds one that lost metrics in the last 15
+minutes:
+
+```promql
+increase(ferrometer_forwarder_dropped_metrics_total[15m]) > 0
+```
+
+These series go to the receiver with all others, so during an outage they
+arrive only once it is over. [When the receiver is
+down](production.md#metrics) says what to do about the loss.
 
 ## Sending over OTLP
 

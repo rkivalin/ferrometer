@@ -9,6 +9,7 @@ use crate::collector::Collector;
 use crate::config::{CollectorConfig, Config, ForwarderConfig};
 use crate::error::Result;
 use crate::forwarder::Forwarder;
+use crate::forwarder::stats::{ForwarderStats, StatsByForwarder};
 use crate::lag::ShipperLags;
 use crate::shutdown::Shutdown;
 use crate::signal::Metric;
@@ -47,11 +48,18 @@ struct Finished {
 /// Collects and forwards the metrics until `shutdown` is requested. `lags`
 /// are what a collector of ferrometer itself reports of the log shippers.
 pub async fn run(config: Config, lags: ShipperLags, shutdown: Shutdown) -> Result<()> {
+    let stats: StatsByForwarder = config
+        .metrics
+        .forwarders
+        .keys()
+        .map(|name| (name.clone(), ForwarderStats::default()))
+        .collect();
+
     // Build collectors into Scheduled entries.
     let now = Instant::now();
     let mut scheduleds: Vec<Scheduled> = Vec::new();
     for (name, cc) in &config.metrics.collectors {
-        let collector = build_collector(name, cc, &lags).await?;
+        let collector = build_collector(name, cc, &lags, &stats).await?;
         let (interval, max_runtime) = collector_schedule_params(cc);
         scheduleds.push(Scheduled {
             name: name.clone(),
@@ -67,7 +75,7 @@ pub async fn run(config: Config, lags: ShipperLags, shutdown: Shutdown) -> Resul
     let mut forwarders: Vec<Arc<dyn Forwarder>> = Vec::new();
     let mut forwarder_tasks: Vec<JoinHandle<Result<()>>> = Vec::new();
     for (name, forwarder_config) in &config.metrics.forwarders {
-        let fwd = build_forwarder(name, forwarder_config).await?;
+        let fwd = build_forwarder(name, forwarder_config, stats[name].clone()).await?;
         let run_fwd = fwd.clone();
         forwarder_tasks.push(tokio::spawn(async move { run_fwd.run().await }));
         forwarders.push(fwd);
@@ -255,6 +263,7 @@ async fn build_collector(
     name: &str,
     config: &CollectorConfig,
     lags: &ShipperLags,
+    stats: &StatsByForwarder,
 ) -> Result<Box<dyn Collector>> {
     match config {
         #[cfg(feature = "collector-unix")]
@@ -274,16 +283,21 @@ async fn build_collector(
             "collector {name}: prometheus scraper not compiled (enable feature 'collector-prometheus')"
         ))),
         CollectorConfig::Internal(c) => Ok(Box::new(
-            crate::collector::internal::InternalCollector::new(name, c, lags),
+            crate::collector::internal::InternalCollector::new(name, c, lags, stats),
         )),
     }
 }
 
-async fn build_forwarder(name: &str, config: &ForwarderConfig) -> Result<Arc<dyn Forwarder>> {
+#[cfg_attr(not(feature = "forwarder-otlphttp"), allow(unused_variables))]
+async fn build_forwarder(
+    name: &str,
+    config: &ForwarderConfig,
+    stats: ForwarderStats,
+) -> Result<Arc<dyn Forwarder>> {
     match config {
         #[cfg(feature = "forwarder-otlphttp")]
         ForwarderConfig::Otlphttp(c) => {
-            Ok(crate::forwarder::otlphttp::OtlphttpForwarder::new(name, c).await?)
+            Ok(crate::forwarder::otlphttp::OtlphttpForwarder::new(name, c, stats).await?)
         }
         #[cfg(not(feature = "forwarder-otlphttp"))]
         ForwarderConfig::Otlphttp(_) => Err(crate::error::Error::Config(format!(
@@ -348,5 +362,86 @@ mod tests {
             };
             scheduler_loop(vec![idle], &[], shutdown).await
         });
+    }
+
+    /// The receiver refuses the first request for good, which has the three
+    /// metrics of the first collection, and takes the second one.
+    #[cfg(feature = "forwarder-otlphttp")]
+    #[tokio::test]
+    async fn reports_what_a_forwarder_drops() {
+        use crate::proto::opentelemetry::proto::{
+            collector::metrics::v1::ExportMetricsServiceRequest,
+            metrics::v1::{metric::Data, number_data_point::Value},
+        };
+        use crate::stand_in;
+        use prost::Message;
+
+        let (bodies, mut received) = mpsc::unbounded_channel();
+        let mut answers = ["400 Bad Request"].into_iter();
+        let endpoint = stand_in::serve(move |mut request| {
+            let body = request.body().unwrap();
+            request.answer(answers.next().unwrap_or("200 OK"), "", "");
+            let _ = bodies.send(body);
+        });
+        let config = format!(
+            r#"
+            [instance]
+            name = "test"
+
+            [metrics.collectors.self]
+            type = "internal"
+            interval = "1s"
+
+            [metrics.forwarders.main]
+            type = "otlphttp"
+            endpoint = "{endpoint}"
+            compression = "none"
+            "#
+        );
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (_trigger, shutdown) = shutdown::channel();
+        let run = run(
+            toml::from_str(&config).unwrap(),
+            ShipperLags::new(),
+            shutdown,
+        );
+        let mut reported = async || -> Vec<(String, f64)> {
+            let body = tokio::time::timeout(Duration::from_secs(60), received.recv()).await;
+            let body = body.expect("no request arrives").unwrap();
+            let request = ExportMetricsServiceRequest::decode(&body[..]).unwrap();
+            let metrics = &request.resource_metrics[0].scope_metrics[0].metrics;
+            metrics
+                .iter()
+                .map(|metric| {
+                    let points = match metric.data.as_ref().unwrap() {
+                        Data::Gauge(gauge) => &gauge.data_points,
+                        Data::Sum(sum) => &sum.data_points,
+                        _ => panic!("{} is neither a gauge nor a counter", metric.name),
+                    };
+                    let Some(Value::AsDouble(value)) = points[0].value else {
+                        panic!("{} has no value", metric.name);
+                    };
+                    (metric.name.clone(), value)
+                })
+                .collect()
+        };
+        let expected = |values: [f64; 3]| -> Vec<(String, f64)> {
+            [
+                "ferrometer_forwarder_buffered_metrics",
+                "ferrometer_forwarder_dropped_metrics_total",
+                "ferrometer_forwarder_failed_requests_total",
+            ]
+            .map(String::from)
+            .into_iter()
+            .zip(values)
+            .collect()
+        };
+        tokio::select! {
+            _ = run => panic!("the pipeline ended"),
+            _ = async {
+                assert_eq!(reported().await, expected([0.0, 0.0, 0.0]));
+                assert_eq!(reported().await, expected([0.0, 3.0, 1.0]));
+            } => {}
+        }
     }
 }

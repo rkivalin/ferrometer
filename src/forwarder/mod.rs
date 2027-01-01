@@ -10,8 +10,8 @@ pub trait Forwarder: Send + Sync {
     fn name(&self) -> &str;
 
     /// Append a batch to the forwarder's internal buffer. Non-blocking; drops
-    /// oldest batches on overflow. Must never fail due to network state —
-    /// delivery errors are handled inside `run`.
+    /// the oldest batches on overflow, but never this one. Must never fail due
+    /// to network state — delivery errors are handled inside `run`.
     fn submit(&self, metrics: Vec<Metric>);
 
     /// Drive the send/retry loop. Spawned once at startup and returns only
@@ -22,6 +22,8 @@ pub trait Forwarder: Send + Sync {
     /// Signal `run` to exit after one final flush attempt.
     fn shutdown(&self);
 }
+
+pub mod stats;
 
 #[cfg(feature = "forwarder-otlphttp")]
 pub mod otlphttp;
