@@ -234,10 +234,14 @@ impl Sink for LokiSink {
 /// canonical signal (proxies, and Loki's own HTTP server limit); Loki also
 /// surfaces its internal gRPC limit as HTTP 500 with a body like
 /// `rpc error: code = ResourceExhausted desc = grpc: received message
-/// larger than max (N vs. 4194304)`.
+/// larger than max (N vs. 4194304)`, so a 5xx counts if its body says so. A
+/// 400 never does: Loki has taken the valid entries of that request.
 fn is_payload_too_large(status: reqwest::StatusCode, body: &str) -> bool {
     if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
         return true;
+    }
+    if !status.is_server_error() {
+        return false;
     }
     let body = body.to_ascii_lowercase();
     [
@@ -306,6 +310,10 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "entry too far behind"
         ));
+        assert!(!is_payload_too_large(
+            StatusCode::BAD_REQUEST,
+            "stream '{unit=\"demo.service\"}' has structured metadata too large"
+        ));
     }
 
     /// A client that follows a 302 sends a GET, which gets a 200 here.
@@ -355,6 +363,13 @@ mod tests {
         let body = "grpc: received message larger\nthan max (5242880 vs. 4194304)\n";
         let error = error_of("500 Internal Server Error", body.into()).await;
         assert!(matches!(error, Error::SinkPayloadTooLarge(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn takes_a_400_for_invalid_entries_whatever_it_says() {
+        let body = "entry for stream '{}' has structured metadata too large\n";
+        let error = error_of("400 Bad Request", body.into()).await;
+        assert!(matches!(error, Error::SinkRejected(_)), "{error:?}");
     }
 
     /// Loki gives no answer to the first of two pushes.

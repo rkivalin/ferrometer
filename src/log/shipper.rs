@@ -20,12 +20,14 @@ const FAILURES_UNTIL_ERROR: u64 = 10;
 ///
 /// If the sink rejects a request as too large (`Error::SinkPayloadTooLarge`)
 /// retrying verbatim can never succeed, so the shipper instead sends the
-/// batch in progressively smaller chunks (halving on each rejection) and
+/// batch in chunks of at most half the bytes that were refused last, and
 /// acks once every chunk is delivered. A single entry the sink refuses on
-/// its own is logged at error level and dropped. Because the source can
-/// only ack at batch granularity, a crash mid-split re-sends the already
-/// delivered chunks after restart; Loki dedupes identical entries, and the
-/// split path is rare by design (the source caps batches by bytes).
+/// its own is logged at error level and dropped. It may have been all that
+/// the sink refused, so from then on the chunks double with each delivery,
+/// until the next rejection. Because the source can only ack at batch
+/// granularity, a crash mid-split re-sends the already delivered chunks
+/// after restart; Loki dedupes identical entries, and the split path is rare
+/// by design (the source caps batches by bytes).
 ///
 /// If the sink rejects a request as invalid (`Error::SinkRejected`, HTTP
 /// 400) the rejection is likewise permanent — Loki has already ingested the
@@ -138,7 +140,7 @@ impl Shipper {
                 continue;
             }
             self.lag.set_oldest(pending[0].timestamp);
-            let n = pending.len().min(progress.chunk);
+            let n = entries_within(pending, progress.max_bytes);
             let slice = &pending[..n];
 
             let send_result = tokio::select! {
@@ -155,7 +157,7 @@ impl Shipper {
 
             match send_result {
                 Ok(()) => {
-                    progress.sent += n;
+                    progress.delivered(n);
                     self.backoff.reset();
                     if progress.sent >= total {
                         self.finish_batch(&batch, &mut progress).await;
@@ -184,11 +186,13 @@ impl Shipper {
                         );
                         progress.sent += 1;
                         progress.dropped += 1;
+                        progress.growing = true;
                         if progress.sent >= total {
                             self.finish_batch(&batch, &mut progress).await;
                         }
                     } else {
-                        progress.chunk = n / 2;
+                        progress.max_bytes = approx_size(slice) / 2;
+                        progress.growing = false;
                         progress.splits += 1;
                         tracing::warn!(
                             source = self.source.name(),
@@ -196,7 +200,7 @@ impl Shipper {
                             error = %msg,
                             entries = n,
                             approx_bytes = approx_size(slice),
-                            next_chunk = progress.chunk,
+                            next_chunk = entries_within(pending, progress.max_bytes),
                             "sink rejected batch as too large, splitting"
                         );
                     }
@@ -211,7 +215,7 @@ impl Shipper {
                         "sink rejected entries as invalid; dropping them (valid entries in the \
                          request were still ingested)"
                     );
-                    progress.sent += n;
+                    progress.delivered(n);
                     progress.rejected += n;
                     self.backoff.reset();
                     if progress.sent >= total {
@@ -358,17 +362,23 @@ impl Failures {
 
 /// Delivery progress of the in-flight batch, for the split/drop paths.
 /// `sent` entries from the front have been delivered (or deliberately
-/// dropped) but not yet acked — ack is per batch, by end cursor — and
-/// `chunk` caps how many entries go into one request. Reset on ack. Relies
-/// on peek_batch only ever appending to the in-flight batch between calls,
-/// so a prefix count stays valid. The remaining counters feed the summary
-/// log in `finish_batch`.
+/// dropped) but not yet acked — ack is per batch, by end cursor. Reset on
+/// ack. Relies on peek_batch only ever appending to the in-flight batch
+/// between calls, so a prefix count stays valid. `requests` and the counters
+/// after it feed the summary log in `finish_batch`.
 struct Progress {
     sent: usize,
-    chunk: usize,
+    /// Approximate bytes that go into one request, or one entry if that is
+    /// larger. A batch that is too large as a whole goes in chunks of this
+    /// size to its end, and the entries beside one that is too large on its
+    /// own fit into few requests.
+    max_bytes: usize,
+    /// Whether `max_bytes` doubles with each delivery: an entry was dropped
+    /// as too large since the last time a chunk was split.
+    growing: bool,
     /// Requests made for this batch, successful or not.
     requests: u32,
-    /// Too-large rejections that halved `chunk`.
+    /// Too-large rejections of more than one entry.
     splits: u32,
     /// Entries dropped because the sink refused them on their own.
     dropped: usize,
@@ -380,13 +390,35 @@ impl Default for Progress {
     fn default() -> Self {
         Self {
             sent: 0,
-            chunk: usize::MAX,
+            max_bytes: usize::MAX,
+            growing: false,
             requests: 0,
             splits: 0,
             dropped: 0,
             rejected: 0,
         }
     }
+}
+
+impl Progress {
+    /// Record that the sink took a request of `n` entries.
+    fn delivered(&mut self, n: usize) {
+        self.sent += n;
+        if self.growing {
+            self.max_bytes = self.max_bytes.saturating_mul(2);
+        }
+    }
+}
+
+/// How many of the first `entries` have at most `max_bytes` together, but at
+/// least one.
+fn entries_within(entries: &[LogEntry], max_bytes: usize) -> usize {
+    let mut bytes = 0;
+    let fitting = entries.iter().take_while(|entry| {
+        bytes += entry.approx_size();
+        bytes <= max_bytes
+    });
+    fitting.count().max(1)
 }
 
 fn approx_size(entries: &[LogEntry]) -> usize {
@@ -800,6 +832,44 @@ mod tests {
         let flat: Vec<String> = sends.iter().flatten().cloned().collect();
         assert_eq!(flat, vec!["a", "b"]);
         assert_eq!(acks, vec!["c1"]);
+    }
+
+    /// The requests that it takes to ship a batch of 1000 entries, of which a
+    /// sink that takes `max_entries` at once refuses those at `refused`,
+    /// with a message of `bytes` bytes.
+    async fn requests_for_1000(max_entries: usize, refused: &[usize], bytes: usize) -> usize {
+        let long = "x".repeat(bytes);
+        let mut messages = vec!["ok"; 1000];
+        for &i in refused {
+            messages[i] = &long;
+        }
+        let (sends, acks, attempts) =
+            run(vec![batch(&messages, "c1")], max_entries, bytes - 1).await;
+        let sent: Vec<String> = sends.into_iter().flatten().collect();
+        assert_eq!(sent, vec!["ok"; 1000 - refused.len()]);
+        assert_eq!(acks, ["c1"]);
+        attempts
+    }
+
+    #[tokio::test]
+    async fn a_refused_entry_costs_few_requests() {
+        // The batch, the three entries before, the entry, all after it.
+        assert_eq!(requests_for_1000(1000, &[3], 5_000_000).await, 4);
+        // An entry as small as the others, which the sink refuses for
+        // something else: down to it by halves, and up again.
+        for refused in [0, 3, 500, 999] {
+            let requests = requests_for_1000(1000, &[refused], 3).await;
+            assert!(requests <= 25, "{requests} requests with {refused} refused");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_batch_too_large_as_a_whole_is_not_refused_for_each_chunk() {
+        // 1000 and 500 refused, 4 times 250 delivered.
+        assert_eq!(requests_for_1000(300, &[], 3).await, 6);
+        // With an entry that is too large too, one more chunk is refused.
+        assert_eq!(requests_for_1000(300, &[3], 100_000).await, 9);
+        assert_eq!(requests_for_1000(100, &[3], 100_000).await, 24);
     }
 
     #[tokio::test]
