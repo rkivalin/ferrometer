@@ -169,9 +169,9 @@ and `"^nvme|drivetemp"` both ([hwmon](metrics.md#hwmon)).
 ### `metrics.collectors.<name>.collectors`
 
 The sub-collectors to run, as a list of their names: `"cpu"`, `"memory"`,
-`"disk"`, `"filesystem"`, `"md"`, `"hwmon"`, `"netdev"`, `"loadavg"` and
-`"uname"`. Default: all nine ([The system
-collector](metrics.md#the-system-collector)).
+`"disk"`, `"filesystem"`, `"md"`, `"hwmon"`, `"netdev"`, `"loadavg"`,
+`"uname"`, `"pressure"`, `"vmstat"` and `"btrfs"`. Default: all twelve ([The
+system collector](metrics.md#the-system-collector)).
 
 The settings below come with `type = "prometheus"`.
 

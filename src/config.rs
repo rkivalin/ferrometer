@@ -834,7 +834,7 @@ fn default_net_devices() -> String {
 
 /// The sub-collectors of the system collector, by the names that its
 /// `collectors` setting takes, in the order that it runs them by default.
-pub const SUB_COLLECTORS: [&str; 9] = [
+pub const SUB_COLLECTORS: [&str; 12] = [
     "cpu",
     "memory",
     "disk",
@@ -844,6 +844,9 @@ pub const SUB_COLLECTORS: [&str; 9] = [
     "netdev",
     "loadavg",
     "uname",
+    "pressure",
+    "vmstat",
+    "btrfs",
 ];
 
 fn default_unix_collectors() -> Vec<String> {

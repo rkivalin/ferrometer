@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use regex::Regex;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
 use crate::collector::Collector;
 use crate::collector::label_cache::LabelCache;
@@ -10,6 +10,7 @@ use crate::config::UnixCollectorConfig;
 use crate::error::{Error, Result};
 use crate::signal::{Labels, Metric};
 
+mod btrfs;
 mod cpu;
 mod disk;
 mod filesystem;
@@ -18,8 +19,10 @@ mod loadavg;
 mod md;
 mod memory;
 mod netdev;
+mod pressure;
 mod reader;
 mod uname;
+mod vmstat;
 
 #[cfg(test)]
 pub use hwmon::SENSOR_FAMILIES as HWMON_SENSOR_FAMILIES;
@@ -82,6 +85,9 @@ impl UnixCollector {
                 "netdev" => Source::files(cache, move |cache| netdev::collect(cache, &interfaces)),
                 "loadavg" => Source::files(cache, loadavg::collect),
                 "uname" => Source::files(cache, uname::collect),
+                "pressure" => Source::files(cache, pressure::collect),
+                "vmstat" => Source::files(cache, vmstat::collect),
+                "btrfs" => Source::files(cache, btrfs::collect),
                 _ => return None,
             })
         };
@@ -104,7 +110,7 @@ impl Collector for UnixCollector {
         let end = Instant::now() + self.runtime;
         let mut answers = Vec::with_capacity(self.sub_collectors.len());
         for sub in &mut self.sub_collectors {
-            answers.push(sub.source.ask().await);
+            answers.push(sub.source.ask(end).await);
         }
 
         let mut waiting: Vec<(&mut Source, &mut Answer)> = self
@@ -163,18 +169,21 @@ impl Source {
     }
 
     /// Starts to read, unless a read of an earlier collection hangs, and
-    /// waits `HEAD_START` for files.
-    async fn ask(&mut self) -> Answer {
+    /// waits `HEAD_START` for files, but not beyond `end`.
+    async fn ask(&mut self, end: Instant) -> Answer {
         let free = match self {
             Self::Files(files) => files.is_free(),
             Self::Filesystems(filesystems) => filesystems.is_free(),
         };
         match self {
             _ if !free => Answer::Hangs,
-            Self::Files(files) => match timeout(HEAD_START, files.read()).await {
-                Ok(result) => Answer::Metrics(result),
-                Err(_) => Answer::Waiting,
-            },
+            Self::Files(files) => {
+                let head_start = end.min(Instant::now() + HEAD_START);
+                match timeout_at(head_start, files.read()).await {
+                    Ok(result) => Answer::Metrics(result),
+                    Err(_) => Answer::Waiting,
+                }
+            }
             Self::Filesystems(_) => Answer::Waiting,
         }
     }
@@ -486,7 +495,31 @@ mod tests {
         assert!(log.is_empty(), "{log:?}");
     }
 
-    /// Runs every sub-collector on the host, whose devices decide which
+    #[tokio::test]
+    async fn ends_in_time_with_more_sub_collectors_that_hang_than_fit() {
+        let (answers, hanging) = crate::config::SUB_COLLECTORS.split_first().unwrap();
+        let mut host = Host::new(&crate::config::SUB_COLLECTORS);
+        host.collector.runtime = HEAD_START * 2;
+        for name in hanging {
+            host.set(name, Reads::Never).await;
+        }
+
+        let started = Instant::now();
+        assert_eq!(host.collect().await, [*answers]);
+        let took = started.elapsed();
+        let head_starts = HEAD_START * hanging.len() as u32;
+        assert!(took < head_starts, "waits for each that hangs: {took:?}");
+
+        let all_asked = async {
+            while hanging.iter().any(|name| host.reads_of(name) == 0) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let all_asked = tokio::time::timeout(LIMIT, all_asked).await;
+        assert!(all_asked.is_ok(), "one that hangs was never asked");
+    }
+
+    /// Runs every sub-collector on the host, whose devices decide which of its
     /// families it reports. `filesystem` asks local filesystems alone, as a
     /// network mount of the host can hang.
     #[tokio::test]
@@ -498,13 +531,18 @@ mod tests {
         )
         .unwrap();
         let mut collector = UnixCollector::new("system", &config).unwrap();
-        let metrics = collector.collect().await.unwrap();
-        assert!(!metrics.is_empty());
-        let unix: Vec<&families::Family> = families::groups()
-            .into_iter()
-            .filter(|(group, _)| crate::config::SUB_COLLECTORS.contains(group))
-            .flat_map(|(_, families)| families)
+        let names: Vec<&str> = collector
+            .sub_collectors
+            .iter()
+            .map(|sub| sub.name.as_str())
             .collect();
-        families::assert_of_families(&metrics, &unix);
+        assert_eq!(names, crate::config::SUB_COLLECTORS);
+        let mut reported = 0;
+        for sub in &mut collector.sub_collectors {
+            let metrics = sub.source.metrics().await.unwrap_or_default();
+            families::assert_of_families(&metrics, &families::of(&sub.name));
+            reported += metrics.len();
+        }
+        assert!(reported > 0);
     }
 }

@@ -293,7 +293,10 @@
                         "hwmon",
                         "netdev",
                         "loadavg",
-                        "uname"
+                        "uname",
+                        "pressure",
+                        "vmstat",
+                        "btrfs"
                       ],
                       "description": "The sub-collectors to run, as a list of their names. A name that isn't one of them is refused. A sub-collector that can't read a file it needs is left out until it can, and the others report.",
                       "items": {
@@ -306,7 +309,10 @@
                           "hwmon",
                           "netdev",
                           "loadavg",
-                          "uname"
+                          "uname",
+                          "pressure",
+                          "vmstat",
+                          "btrfs"
                         ],
                         "type": "string"
                       },
@@ -1009,6 +1015,26 @@
         "mountpoint"
       ],
       "name": "node_filesystem_files_free",
+      "type": "gauge"
+    },
+    {
+      "help": "`1` if the filesystem is read-only, else `0`. A mount that is read-only of a filesystem that isn't, such as a bind mount, is `0`.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_readonly",
+      "type": "gauge"
+    },
+    {
+      "help": "`1` if `statvfs` failed for the filesystem or hasn't returned, so that its size and its free space are missing, else `0`.",
+      "labels": [
+        "device",
+        "fstype",
+        "mountpoint"
+      ],
+      "name": "node_filesystem_device_error",
       "type": "gauge"
     },
     {
@@ -1735,6 +1761,82 @@
       ],
       "name": "node_uname_info",
       "type": "gauge"
+    },
+    {
+      "help": "Node boot time, in unixtime.",
+      "labels": [],
+      "name": "node_boot_time_seconds",
+      "type": "gauge"
+    },
+    {
+      "help": "Total time in seconds that processes have waited for CPU time",
+      "labels": [],
+      "name": "node_pressure_cpu_waiting_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Total time in seconds that processes have waited due to IO congestion",
+      "labels": [],
+      "name": "node_pressure_io_waiting_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Total time in seconds no process could make progress due to IO congestion",
+      "labels": [],
+      "name": "node_pressure_io_stalled_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Total time in seconds that processes have waited for memory",
+      "labels": [],
+      "name": "node_pressure_memory_waiting_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Total time in seconds no process could make progress due to memory congestion",
+      "labels": [],
+      "name": "node_pressure_memory_stalled_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "Total time in seconds no process could make progress due to IRQ congestion",
+      "labels": [],
+      "name": "node_pressure_irq_stalled_seconds_total",
+      "type": "counter"
+    },
+    {
+      "help": "/proc/vmstat information field oom_kill.",
+      "labels": [],
+      "name": "node_vmstat_oom_kill",
+      "type": "counter"
+    },
+    {
+      "help": "/proc/vmstat information field pgmajfault.",
+      "labels": [],
+      "name": "node_vmstat_pgmajfault",
+      "type": "counter"
+    },
+    {
+      "help": "/proc/vmstat information field pswpin.",
+      "labels": [],
+      "name": "node_vmstat_pswpin",
+      "type": "counter"
+    },
+    {
+      "help": "/proc/vmstat information field pswpout.",
+      "labels": [],
+      "name": "node_vmstat_pswpout",
+      "type": "counter"
+    },
+    {
+      "help": "Errors reported for the device",
+      "labels": [
+        "devid",
+        "type",
+        "uuid"
+      ],
+      "name": "node_btrfs_device_errors_total",
+      "type": "counter"
     },
     {
       "help": "`1` if the last scrape of the endpoint worked, `0` if it failed.",

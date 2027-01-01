@@ -368,13 +368,14 @@ These places make it:
 - `each_family_has_a_name_of_its_own_and_its_labels_in_order`, in
   `collector/families.rs`, checks the table. Beside the collectors,
   `reports_only_the_families_of_the_sub_collectors` collects on the host,
-  `reports_each_family_of_md_with_its_labels` and
-  `reports_each_family_of_hwmon_with_its_labels` on files that the tests
-  make, `reports_the_families_of_a_scrape` from a scrape that fails, and
-  `reports_the_families_of_ferrometer_itself` from a shipper and a forwarder
-  made up in the test: no metric has a label that its family lacks, and md,
-  hwmon, the scraper and the collector of ferrometer itself make each of
-  their families with each of its labels.
+  `reports_each_family_of_md_with_its_labels`,
+  `reports_each_family_of_hwmon_with_its_labels` and the tests of
+  `filesystem.rs`, `uname.rs`, `pressure.rs`, `vmstat.rs` and `btrfs.rs` on
+  files that the tests make, `reports_the_families_of_a_scrape` from a
+  scrape that fails, and `reports_the_families_of_ferrometer_itself` from a
+  shipper and a forwarder made up in the test: no metric has a label that
+  its family lacks, and md, hwmon, those five, the scraper and the collector
+  of ferrometer itself make each of their families with each of its labels.
 - `spells_a_default_as_the_file_does`, in `config.rs`: a duration or a
   size as the schema spells its default reads back as the same value.
 

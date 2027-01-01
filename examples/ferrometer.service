@@ -45,8 +45,8 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectProc=invisible
 # Do NOT set ProcSubset=pid — the unix collector reads global files
-# under /proc (stat, meminfo, loadavg, diskstats, net/dev, mounts) that
-# setting would hide.
+# under /proc (stat, meminfo, loadavg, diskstats, net/dev, mounts,
+# pressure, vmstat) that setting would hide.
 RestrictSUIDSGID=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes

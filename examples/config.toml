@@ -61,8 +61,10 @@ hwmon-chips = ""
 # Sub-collectors to enable (default: all). "md" reads software-RAID state
 # from /sys/block/md*/md and is a no-op on hosts without an md array.
 # "hwmon" reads /sys/class/hwmon sensors; SATA drive temperatures need the
-# drivetemp module loaded (NVMe works out of the box).
-collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "loadavg", "uname"]
+# drivetemp module loaded (NVMe works out of the box). "pressure" reads
+# /proc/pressure and is a no-op on a kernel without it, and "btrfs" reads
+# /sys/fs/btrfs and is one on hosts without a btrfs filesystem.
+collectors = ["cpu", "memory", "disk", "filesystem", "md", "hwmon", "netdev", "loadavg", "uname", "pressure", "vmstat", "btrfs"]
 
 # Static labels added to every emitted metric, in place of a label of the
 # same name that the metric has.

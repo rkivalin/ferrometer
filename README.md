@@ -11,8 +11,9 @@ for a host that needs only that: it runs in about 12 MB of memory.
 
 - **System metrics** from `/proc` and `/sys`: CPU, with its frequencies, its
   governor and its throttling, memory, disks, with discards and flushes,
-  filesystems, network interfaces, load, software RAID, and sensors, such
-  as the temperatures of drives, processors and memory, fans and voltages.
+  filesystems, network interfaces, load, pressure, software RAID, the
+  errors of btrfs devices, and sensors, such as the temperatures of drives,
+  processors and memory, fans and voltages.
   They have the names that node_exporter gives them.
 - **A Prometheus scraper** for any endpoint in the Prometheus text format,
   with the `up` series that Prometheus reports for a target.

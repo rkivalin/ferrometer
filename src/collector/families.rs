@@ -161,6 +161,14 @@ families! {
     NODE_FILESYSTEM_FILES_FREE: Gauge "node_filesystem_files_free"
         ["device", "fstype", "mountpoint"]
         "Filesystem total free file nodes.",
+    NODE_FILESYSTEM_READONLY: Gauge "node_filesystem_readonly"
+        ["device", "fstype", "mountpoint"]
+        "`1` if the filesystem is read-only, else `0`. A mount that is read-only of a \
+         filesystem that isn't, such as a bind mount, is `0`.",
+    NODE_FILESYSTEM_DEVICE_ERROR: Gauge "node_filesystem_device_error"
+        ["device", "fstype", "mountpoint"]
+        "`1` if `statvfs` failed for the filesystem or hasn't returned, so that its size and \
+         its free space are missing, else `0`.",
 }
 
 families! {
@@ -256,6 +264,45 @@ families! {
     NODE_UNAME_INFO: Gauge "node_uname_info"
         ["machine", "nodename", "release", "sysname", "version"]
         "Labeled system information as provided by the uname system call.",
+    NODE_BOOT_TIME_SECONDS: Gauge "node_boot_time_seconds" []
+        "Node boot time, in unixtime.",
+}
+
+families! {
+    PRESSURE, feature = "collector-unix",
+    NODE_PRESSURE_CPU_WAITING_SECONDS_TOTAL: Counter "node_pressure_cpu_waiting_seconds_total" []
+        "Total time in seconds that processes have waited for CPU time",
+    NODE_PRESSURE_IO_WAITING_SECONDS_TOTAL: Counter "node_pressure_io_waiting_seconds_total" []
+        "Total time in seconds that processes have waited due to IO congestion",
+    NODE_PRESSURE_IO_STALLED_SECONDS_TOTAL: Counter "node_pressure_io_stalled_seconds_total" []
+        "Total time in seconds no process could make progress due to IO congestion",
+    NODE_PRESSURE_MEMORY_WAITING_SECONDS_TOTAL: Counter
+        "node_pressure_memory_waiting_seconds_total" []
+        "Total time in seconds that processes have waited for memory",
+    NODE_PRESSURE_MEMORY_STALLED_SECONDS_TOTAL: Counter
+        "node_pressure_memory_stalled_seconds_total" []
+        "Total time in seconds no process could make progress due to memory congestion",
+    NODE_PRESSURE_IRQ_STALLED_SECONDS_TOTAL: Counter "node_pressure_irq_stalled_seconds_total" []
+        "Total time in seconds no process could make progress due to IRQ congestion",
+}
+
+families! {
+    VMSTAT, feature = "collector-unix",
+    NODE_VMSTAT_OOM_KILL: Counter "node_vmstat_oom_kill" []
+        "/proc/vmstat information field oom_kill.",
+    NODE_VMSTAT_PGMAJFAULT: Counter "node_vmstat_pgmajfault" []
+        "/proc/vmstat information field pgmajfault.",
+    NODE_VMSTAT_PSWPIN: Counter "node_vmstat_pswpin" []
+        "/proc/vmstat information field pswpin.",
+    NODE_VMSTAT_PSWPOUT: Counter "node_vmstat_pswpout" []
+        "/proc/vmstat information field pswpout.",
+}
+
+families! {
+    BTRFS, feature = "collector-unix",
+    NODE_BTRFS_DEVICE_ERRORS_TOTAL: Counter "node_btrfs_device_errors_total"
+        ["devid", "type", "uuid"]
+        "Errors reported for the device",
 }
 
 families! {
@@ -315,10 +362,23 @@ pub fn groups() -> Vec<(&'static str, Vec<&'static Family>)> {
         ("loadavg", list(LOADAVG)),
         #[cfg(feature = "collector-unix")]
         ("uname", list(UNAME)),
+        #[cfg(feature = "collector-unix")]
+        ("pressure", list(PRESSURE)),
+        #[cfg(feature = "collector-unix")]
+        ("vmstat", list(VMSTAT)),
+        #[cfg(feature = "collector-unix")]
+        ("btrfs", list(BTRFS)),
         #[cfg(feature = "collector-prometheus")]
         ("prometheus", list(SCRAPE)),
         ("internal", list(INTERNAL)),
     ]
+}
+
+/// The families of `group`, one of `groups`.
+#[cfg(all(test, feature = "collector-unix"))]
+pub fn of(group: &str) -> Vec<&'static Family> {
+    let found = groups().into_iter().find(|(name, _)| *name == group);
+    found.unwrap_or_else(|| panic!("no group {group}")).1
 }
 
 /// Asserts that each of `metrics` is of one of `families`, of its type and

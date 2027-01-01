@@ -49,15 +49,15 @@ own.
 ## The system collector
 
 A collector of `type = "unix"` reads the host: CPU, memory, disks,
-filesystems, software RAID, sensors, network interfaces, the load and the
-kernel. Its metrics have the names that
+filesystems, software RAID, btrfs, sensors, network interfaces, the load,
+the pressure and the kernel. Its metrics have the names that
 [node_exporter](https://github.com/prometheus/node_exporter) gives them where
 it has them, so that queries and dashboards made for it work. The collector
 needs no privileges.
 
 It runs the sub-collectors that
 [`collectors`](configuration.md#metricscollectorsnamecollectors) lists, all
-nine by default. A sub-collector that fails or doesn't answer is left out
+twelve by default. A sub-collector that fails or doesn't answer is left out
 until it works again, and the others go on
 ([ferrometer's own log](production.md#ferrometers-own-log)).
 
@@ -130,6 +130,8 @@ such as `/dev/nvme0n1p2`, `mountpoint` and `fstype`.
 | `node_filesystem_avail_bytes` | gauge | the free space that other users can use |
 | `node_filesystem_files` | gauge | inodes |
 | `node_filesystem_files_free` | gauge | free inodes |
+| `node_filesystem_readonly` | gauge, `0` or `1` | `1` if the filesystem is read-only |
+| `node_filesystem_device_error` | gauge, `0` or `1` | `1` if `statvfs` failed or hasn't returned |
 
 Filesystems of these types are always left out: `sysfs`, `proc`,
 `devtmpfs`, `devpts`, `tmpfs`, `securityfs`, `cgroup`, `cgroup2`, `pstore`,
@@ -143,9 +145,24 @@ take those whose type and mount point they match, all by default.
 A device that is mounted several times, as with bind mounts, is reported
 once, at the mount of its root, unless
 [`filesystem-dedupe-devices`](configuration.md#metricscollectorsnamefilesystem-dedupe-devices)
-is `false`. A filesystem whose `statvfs` fails is left out. Network
-filesystems are reported too, and one whose server stops answering is left
-out until it answers again.
+is `false`. Network filesystems are reported too. One whose server stops
+answering, and any other whose `statvfs` fails, has
+`node_filesystem_device_error` at `1`, and its size, free space and inodes
+are missing until it answers again.
+
+In PromQL, this finds a filesystem that has become read-only, such as after
+an error of its disk, or that doesn't answer:
+
+```promql
+node_filesystem_readonly == 1 or node_filesystem_device_error == 1
+```
+
+Leave out by their `mountpoint` those that are read-only on purpose, and
+those that ferrometer can't reach, which is an error too: a mount below a
+directory that only root may enter, such as the volume of a container, or one
+that another mount hides. A mount that is read-only of a filesystem that
+isn't, such as a bind mount, has `node_filesystem_readonly` at `0`, where
+node_exporter gives `1`.
 
 ### md
 
@@ -255,6 +272,65 @@ and `node_load15`, the load averaged over 1, 5 and 15 minutes.
 `node_uname_info`, `1`, with the labels `sysname`, `release`, `version`,
 `machine` and `nodename`, as `uname` gives them: the kernel, its release
 and build, the architecture and the name of the host.
+
+`node_boot_time_seconds`, a gauge without labels, is when the host started,
+in seconds since 1970, from `/proc/stat`: `time() - node_boot_time_seconds`
+is how long it has been up, and a low value shows a host that restarted.
+
+### pressure
+
+From `/proc/pressure/`, the pressure stall information of the kernel: for
+how long tasks have waited for a resource that the host is short of. Each is
+a counter in seconds, without labels:
+
+| Metric | Seconds during which |
+| ------ | -------------------- |
+| `node_pressure_cpu_waiting_seconds_total` | some task waited for a CPU |
+| `node_pressure_io_waiting_seconds_total` | some task waited for I/O |
+| `node_pressure_io_stalled_seconds_total` | all tasks that had work waited for I/O |
+| `node_pressure_memory_waiting_seconds_total` | some task waited for memory |
+| `node_pressure_memory_stalled_seconds_total` | all tasks that had work waited for memory |
+| `node_pressure_irq_stalled_seconds_total` | all tasks that had work waited for interrupts to be handled |
+
+`rate(node_pressure_memory_waiting_seconds_total[5m])` is the share of the
+time, from `0` to `1`, in which the host was short of memory. The metrics
+are missing where the kernel doesn't count them: some distributions need
+`psi=1` on its command line, and those of the interrupts need Linux 6.1.
+
+### vmstat
+
+From `/proc/vmstat`, as counters without labels since the host started:
+
+| Metric | What |
+| ------ | ---- |
+| `node_vmstat_oom_kill` | processes that the kernel killed as memory ran out |
+| `node_vmstat_pgmajfault` | page faults that had to read from a disk |
+| `node_vmstat_pswpin`, `node_vmstat_pswpout` | pages read from swap and written to it |
+
+`increase(node_vmstat_oom_kill[1h]) > 0` finds a host that ran out of
+memory, or a service on it that reached its own limit.
+
+### btrfs
+
+From `/sys/fs/btrfs/`, which has the errors of each device of a btrfs
+filesystem from Linux 5.14 on:
+
+| Metric | Type | Labels | What |
+| ------ | ---- | ------ | ---- |
+| `node_btrfs_device_errors_total` | counter | `uuid`, `devid`, `type` | errors of the device, by `type`: `write`, `read`, `flush`, `corruption` and `generation` |
+
+`uuid` is that of the filesystem and `devid` the number of the device in it:
+`btrfs filesystem show` lists the devices of each filesystem with theirs.
+node_exporter has the labels `btrfs_dev_uuid` and `device` instead, so a
+query made for it needs a change.
+
+btrfs keeps the counts over a restart of the host, until
+`btrfs device stats --reset` sets them to zero. So this finds a device that
+had an error, in PromQL, until someone has seen to it:
+
+```promql
+node_btrfs_device_errors_total > 0
+```
 
 ## Scraping Prometheus endpoints
 

@@ -8,8 +8,9 @@ use regex::Regex;
 use tokio::task::JoinHandle;
 
 use crate::collector::families::{
-    NODE_FILESYSTEM_AVAIL_BYTES, NODE_FILESYSTEM_FILES, NODE_FILESYSTEM_FILES_FREE,
-    NODE_FILESYSTEM_FREE_BYTES, NODE_FILESYSTEM_SIZE_BYTES,
+    NODE_FILESYSTEM_AVAIL_BYTES, NODE_FILESYSTEM_DEVICE_ERROR, NODE_FILESYSTEM_FILES,
+    NODE_FILESYSTEM_FILES_FREE, NODE_FILESYSTEM_FREE_BYTES, NODE_FILESYSTEM_READONLY,
+    NODE_FILESYSTEM_SIZE_BYTES,
 };
 use crate::collector::label_cache::LabelCache;
 use crate::collector::unix::reader::Reader;
@@ -111,10 +112,10 @@ impl StatvfsCalls {
         }
     }
 
-    /// The usage of each of `mounts` whose `statvfs` succeeds. A mount whose
-    /// call from an earlier collection hasn't returned is left out, without
-    /// a call of its own, until one succeeds.
-    async fn usage(&mut self, mut mounts: Vec<MountInfo>) -> Vec<(MountInfo, Usage)> {
+    /// Each of `mounts` with its usage, or without one if its `statvfs`
+    /// fails. A mount whose call from an earlier collection hasn't returned
+    /// has none, and gets no call of its own, until one succeeds.
+    async fn usage(&mut self, mut mounts: Vec<MountInfo>) -> Vec<(MountInfo, Option<Usage>)> {
         let present: HashSet<MountKey> = mounts.iter().map(key).collect();
         self.calls
             .retain(|key, call| present.contains(key) || !call.usage.is_finished());
@@ -128,6 +129,7 @@ impl StatvfsCalls {
         });
 
         let mut asked = Vec::new();
+        let mut usages = Vec::new();
         for mount in mounts {
             let key = key(&mount);
             if let Some(call) = self.calls.get_mut(&key)
@@ -141,27 +143,29 @@ impl StatvfsCalls {
                         "filesystem doesn't answer, left out until it does"
                     );
                 }
+                usages.push((mount, None));
                 continue;
             }
-            if let Some(call) = self.calls.remove(&key)
-                && call.left_out
-            {
+            if let Some(call) = self.calls.remove(&key) {
                 // An error, such as that of a soft NFS mount after its
-                // retries, doesn't tell that the next call returns.
+                // retries, doesn't tell that the next call returns, so no
+                // collection waits for that one.
                 if !matches!(call.usage.await, Ok(Ok(_))) {
-                    self.start(&mount, true);
+                    self.start(&mount, call.left_out);
+                    usages.push((mount, None));
                     continue;
                 }
-                tracing::info!(
-                    collector = %self.collector,
-                    mountpoint = mount.mount_point.to_str(),
-                    "filesystem answers again"
-                );
+                if call.left_out {
+                    tracing::info!(
+                        collector = %self.collector,
+                        mountpoint = mount.mount_point.to_str(),
+                        "filesystem answers again"
+                    );
+                }
             }
             asked.push(mount);
         }
 
-        let mut usages = Vec::new();
         for group in asked.chunks(CALLS_AT_A_TIME) {
             for mount in group {
                 self.start(mount, false);
@@ -173,9 +177,8 @@ impl StatvfsCalls {
                 };
                 let usage = (&mut call.usage).await;
                 self.calls.remove(&key);
-                if let Ok(Ok(usage)) = usage {
-                    usages.push((mount.clone(), usage));
-                }
+                let usage = usage.ok().and_then(nix::Result::ok);
+                usages.push((mount.clone(), usage));
             }
         }
         usages
@@ -251,6 +254,14 @@ impl Filesystems {
             labels.insert("fstype".into(), mount.fs_type.clone());
             let labels = self.cache.intern(labels);
 
+            let flag = |on: bool| if on { 1.0 } else { 0.0 };
+            let readonly = flag(is_read_only(&mount));
+            metrics.push(NODE_FILESYSTEM_READONLY.sample(readonly, labels.clone()));
+            let error = flag(usage.is_none());
+            metrics.push(NODE_FILESYSTEM_DEVICE_ERROR.sample(error, labels.clone()));
+            let Some(usage) = usage else {
+                continue;
+            };
             metrics.push(NODE_FILESYSTEM_SIZE_BYTES.sample(usage.size, labels.clone()));
             metrics.push(NODE_FILESYSTEM_FREE_BYTES.sample(usage.free, labels.clone()));
             metrics.push(NODE_FILESYSTEM_AVAIL_BYTES.sample(usage.available, labels.clone()));
@@ -260,6 +271,16 @@ impl Filesystems {
         self.cache.end_collection();
         Ok(metrics)
     }
+}
+
+/// Whether the filesystem of `mount` is read-only. The options of the mount
+/// itself don't tell: systemd's `ProtectSystem=strict` has every mount
+/// read-only for ferrometer. ext4 of Linux 6.15 and later stays `rw` after an
+/// error, and shows `emergency_ro` beside it.
+fn is_read_only(mount: &MountInfo) -> bool {
+    ["ro", "emergency_ro"]
+        .iter()
+        .any(|option| mount.super_options.contains_key(*option))
 }
 
 /// The mounts of `table`, in the form of `/proc/self/mountinfo`, without those
@@ -366,7 +387,7 @@ mod tests {
 
     use super::*;
     use crate::collector::Collector;
-    use crate::collector::families::NODE_LOAD1;
+    use crate::collector::families::{self, Family, NODE_LOAD1};
     use crate::collector::unix::{Source, SubCollector, UnixCollector};
     use crate::journal_log;
 
@@ -558,13 +579,15 @@ mod tests {
             calls.filter(|call| !call.usage.is_finished()).count()
         }
 
-        /// The mount points that a collection reports.
+        /// The mount points whose usage a collection reports.
         async fn collect(&mut self) -> Vec<String> {
             let collection = self.calls.usage(self.mounts.clone());
             let usages = tokio::time::timeout(LIMIT, collection).await;
+            let usages = usages.expect("the collection waits for a mount that hangs");
+            assert_eq!(usages.len(), self.mounts.len(), "mounts with or without");
             let mut mount_points: Vec<String> = usages
-                .expect("the collection waits for a mount that hangs")
                 .into_iter()
+                .filter(|(_, usage)| usage.is_some())
                 .map(|(mount, _)| mount.mount_point.to_str().unwrap().into())
                 .collect();
             mount_points.sort();
@@ -687,6 +710,27 @@ mod tests {
         });
         let expected = [doesnt_answer("/mnt/backup"), answers_again("/mnt/backup")];
         assert_eq!(log, expected);
+    }
+
+    /// The call fails between two collections, so none of them finds that the
+    /// mount hangs.
+    #[test]
+    fn waits_for_no_mount_whose_call_failed_after_its_collection() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/backup"]);
+            for _ in 0..2 {
+                host.answer("/mnt/backup", Answer::Never).await;
+                host.lose_a_collection(&["/mnt/backup"]).await;
+                for _ in 0..3 {
+                    host.answer("/mnt/backup", Answer::Error).await;
+                    host.answer("/mnt/backup", Answer::Never).await;
+                    assert_eq!(host.collect().await, ["/"]);
+                }
+                host.answer("/mnt/backup", Answer::Usage).await;
+                assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
+            }
+        });
+        assert!(log.is_empty(), "{log:?}");
     }
 
     #[test]
@@ -816,10 +860,62 @@ mod tests {
             cache: LabelCache::new(Labels::new()),
         };
         for _ in 0..20 {
-            assert_eq!(filesystems.collect().await.unwrap().len(), 5);
+            assert_eq!(filesystems.collect().await.unwrap().len(), 7);
         }
         let kept = filesystems.cache.len();
         assert!(kept <= 3, "{kept} label sets");
+    }
+
+    #[tokio::test]
+    async fn tells_which_filesystems_are_read_only_or_give_no_usage() {
+        let table = b"1 0 8:1 / / ro,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
+2 1 8:2 / /image ro - ext4 /dev/sda2 ro
+3 1 8:3 / /failed rw - ext4 /dev/sda3 rw,emergency_ro
+4 1 8:4 / /no-answer rw - ext4 /dev/sda4 rw
+5 1 8:5 / /refused rw - ext4 /dev/sda5 ro,stripe=256
+";
+        let mut host = Host::of(parse_mounts(table).unwrap());
+        host.answer("/refused", Answer::Error).await;
+        host.answer("/no-answer", Answer::Never).await;
+        host.lose_a_collection(&["/no-answer"]).await;
+        let mounts = host.mounts.clone();
+        let mut filesystems = Filesystems {
+            mounts: Reader::new(move || Ok(mounts.clone())),
+            calls: std::mem::replace(&mut host.calls, StatvfsCalls::new("system")),
+            cache: LabelCache::new(Labels::new()),
+        };
+        let metrics = filesystems.collect().await.unwrap();
+
+        let value = |family: &Family, mount_point: &str| {
+            let mut series = metrics.iter().filter(|metric| {
+                *metric.name == *family.name && metric.labels["mountpoint"] == mount_point
+            });
+            let value = series.next().map(|metric| metric.value);
+            assert!(series.next().is_none(), "{} twice", family.name);
+            value
+        };
+        for (mount_point, read_only, error, size) in [
+            ("/", 0.0, 0.0, Some(4.0)),
+            ("/image", 1.0, 0.0, Some(4.0)),
+            ("/failed", 1.0, 0.0, Some(4.0)),
+            ("/no-answer", 0.0, 1.0, None),
+            ("/refused", 1.0, 1.0, None),
+        ] {
+            let reported = [
+                value(&NODE_FILESYSTEM_READONLY, mount_point),
+                value(&NODE_FILESYSTEM_DEVICE_ERROR, mount_point),
+                value(&NODE_FILESYSTEM_SIZE_BYTES, mount_point),
+            ];
+            assert_eq!(
+                reported,
+                [Some(read_only), Some(error), size],
+                "{mount_point}: read-only, error, size"
+            );
+        }
+        assert_eq!(metrics.len(), 3 * 7 + 2 * 2);
+        let families = families::of("filesystem");
+        families::assert_of_families(&metrics, &families);
+        families::assert_each_family(&metrics, &families);
     }
 
     /// The collector has a filesystem on the host and one that hangs, among
@@ -859,7 +955,7 @@ mod tests {
                 reported.push(metrics.len());
             }
             drop(release);
-            assert_eq!(reported, [5 + 5 + 1, 1, 5 + 1]);
+            assert_eq!(reported, [7 + 7 + 1, 1, 7 + 2 + 1]);
         });
         let sub_collector = |message: &str, name: &str| {
             format!("{message} collector=\"system\" sub_collector=\"{name}\"")
