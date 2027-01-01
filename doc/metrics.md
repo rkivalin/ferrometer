@@ -292,10 +292,11 @@ They have the collector's static labels, and `scraper`, the name of its
 table. A scrape fails when the endpoint can't be reached, answers with a
 status other than 2xx, takes longer than
 [`scrape-timeout`](configuration.md#metricscollectorsnamescrape-timeout), or
-gives a body that can't be read. It then gives no samples of the endpoint,
-and `up` is `0`: alert on `up == 0` rather than on a series that goes
-missing. ferrometer logs the reason, as `scrape target down` at `warn`, when
-the endpoint goes down, and not again for each scrape.
+gives a body that can't be read or isn't metrics, such as a login page. It
+then gives no samples of the endpoint, and `up` is `0`: alert on `up == 0`
+rather than on a series that goes missing. ferrometer logs the reason, as
+`scrape target down` at `warn`, when the endpoint goes down, and not again
+for each scrape.
 
 ## ferrometer itself
 

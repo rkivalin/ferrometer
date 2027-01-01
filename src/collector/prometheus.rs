@@ -180,11 +180,18 @@ impl PrometheusScraper {
     /// The metrics of `body`, a scrape in the Prometheus text format: one for
     /// each sample, each bucket of a histogram and each quantile of a summary
     /// among them, but none for a sample whose name isn't plain, as
-    /// `is_plain_name` says.
+    /// `is_plain_name` says. A body with text that holds no metrics at all, as
+    /// `holds_no_metrics` says, is an error.
     fn parse(&mut self, body: &str) -> Result<Vec<Metric>> {
         let lines = body.lines().map(|l| Ok(l.to_string()));
         let scrape = Scrape::parse(lines)
             .map_err(|e| Error::Collector(format!("parse scrape {}: {e}", self.log_url)))?;
+        if scrape.samples.is_empty() && holds_no_metrics(body) {
+            return Err(Error::Collector(format!(
+                "scrape {}: the answer holds no metrics in the Prometheus text format",
+                self.log_url
+            )));
+        }
 
         let mut metrics = Vec::with_capacity(scrape.samples.len() + 3);
         for sample in scrape.samples {
@@ -244,6 +251,23 @@ impl PrometheusScraper {
             }
         }
     }
+}
+
+/// Whether `body`, in which the parser found no sample, has text other than
+/// comments, and no line `# TYPE` or `# HELP` of a metric either.
+fn holds_no_metrics(body: &str) -> bool {
+    let mut has_text = false;
+    for line in body.lines().map(str::trim) {
+        if let Some(comment) = line.strip_prefix('#') {
+            let mut words = comment.split_whitespace();
+            if matches!(words.next(), Some("TYPE" | "HELP")) && words.next().is_some() {
+                return false;
+            }
+        } else if !line.is_empty() {
+            has_text = true;
+        }
+    }
+    has_text
 }
 
 /// Whether `name` consists of ASCII letters, digits and underscores and
@@ -390,6 +414,55 @@ mod tests {
         ] {
             let error = scraper.scrape().await.unwrap_err().to_string();
             assert!(error.contains(reason), "no `{reason}` in: {error}");
+        }
+    }
+
+    /// A login page with status 200 is no metrics, and the log doesn't show
+    /// what it says.
+    #[test]
+    fn fails_when_the_answer_holds_no_metrics() {
+        let page = "<!DOCTYPE html>\n<html>\n<body>\nPlease sign in\n</body>\n</html>\n";
+        let mut answers = [page, "demo_up 1\n"].into_iter();
+        let endpoint = stand_in::serve(move |mut request| {
+            request.answer("200 OK", "", answers.next().unwrap());
+        });
+        let log = logged_by(async {
+            let mut scraper = scraper(&endpoint).await;
+            for (up, samples) in [(0.0, 0.0), (1.0, 1.0)] {
+                let metrics = scraper.collect().await.unwrap();
+                let value = |name| metrics.iter().find(|m| &*m.name == name).unwrap().value;
+                assert_eq!(value("up"), up);
+                assert_eq!(value("scrape_samples_scraped"), samples);
+            }
+        });
+        let reason = "the answer holds no metrics in the Prometheus text format";
+        let down = log.lines().find(|line| line.contains("scrape target down"));
+        assert!(
+            down.is_some_and(|line| line.contains(reason)),
+            "no `{reason}` in:\n{log}"
+        );
+        assert!(!log.contains("sign in"), "the page is in the log:\n{log}");
+    }
+
+    #[tokio::test]
+    async fn takes_an_answer_without_samples_unless_it_is_something_else() {
+        for (body, taken) in [
+            ("", true),
+            (" \n\t\n", true),
+            ("# nothing here yet\n\n# EOF\n", true),
+            ("# TYPE demo_requests_total counter\n", true),
+            ("# HELP demo_requests_total Requests.\n", true),
+            ("# TYPE demo_requests_total counter\nnot a sample\n", true),
+            ("# HELP demo_requests_total Requests.\nnot a sample\n", true),
+            ("job:demo:rate5m 1\n", true),
+            ("# a comment\n<html></html>\n", false),
+            ("{\"status\": \"ok\"}\n", false),
+            ("Not Found", false),
+        ] {
+            let mut scraper = scraper("http://127.0.0.1/metrics").await;
+            let metrics = scraper.parse(body);
+            assert_eq!(metrics.is_ok(), taken, "{body:?} gives {metrics:?}");
+            assert_eq!(metrics.unwrap_or_default().len(), 0, "metrics of {body:?}");
         }
     }
 
