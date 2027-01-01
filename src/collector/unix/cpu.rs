@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use procfs::CurrentSI;
-
 use crate::collector::families::{
     Family, NODE_CPU_CORE_THROTTLES_TOTAL, NODE_CPU_FREQUENCY_MAX_HERTZ,
     NODE_CPU_FREQUENCY_MIN_HERTZ, NODE_CPU_PACKAGE_THROTTLES_TOTAL,
@@ -10,40 +8,39 @@ use crate::collector::families::{
     NODE_CPU_SCALING_FREQUENCY_MIN_HERTZ, NODE_CPU_SCALING_GOVERNOR, NODE_CPU_SECONDS_TOTAL,
 };
 use crate::collector::label_cache::LabelCache;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::signal::{Labels, Metric};
 
+/// The modes of a CPU in the order of their counts in `/proc/stat`.
+const MODES: [&str; 8] = [
+    "user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal",
+];
+
 pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
-    let stats = procfs::KernelStats::current()
-        .map_err(|e| crate::error::Error::Collector(format!("cpu: {e}")))?;
+    let stat =
+        std::fs::read_to_string("/proc/stat").map_err(|e| Error::Collector(format!("cpu: {e}")))?;
+    collect_from(&stat, Path::new("/sys/devices/system/cpu"), cache)
+}
+
+/// The metrics of the CPUs of `stat`, in the form of `/proc/stat`, and of
+/// their directories in `cpus`.
+fn collect_from(stat: &str, cpus: &Path, cache: &mut LabelCache) -> Result<Vec<Metric>> {
     let tps = procfs::ticks_per_second() as f64;
     let mut metrics = Vec::new();
 
-    for (i, cpu) in stats.cpu_time.iter().enumerate() {
-        let cpu_label = format!("{i}");
-
+    for (cpu, ticks) in cpu_times(stat)? {
         // Per-mode CPU time counters (procfs).
-        let modes: &[(&str, f64)] = &[
-            ("user", cpu.user as f64 / tps),
-            ("nice", cpu.nice as f64 / tps),
-            ("system", cpu.system as f64 / tps),
-            ("idle", cpu.idle as f64 / tps),
-            ("iowait", cpu.iowait.unwrap_or(0) as f64 / tps),
-            ("irq", cpu.irq.unwrap_or(0) as f64 / tps),
-            ("softirq", cpu.softirq.unwrap_or(0) as f64 / tps),
-            ("steal", cpu.steal.unwrap_or(0) as f64 / tps),
-        ];
-        for &(mode, value) in modes {
+        for (mode, ticks) in MODES.into_iter().zip(ticks) {
             let mut labels = Labels::new();
-            labels.insert("cpu".into(), cpu_label.clone());
+            labels.insert("cpu".into(), cpu.to_string());
             labels.insert("mode".into(), mode.into());
-            metrics.push(NODE_CPU_SECONDS_TOTAL.sample(value, cache.intern(labels)));
+            metrics.push(NODE_CPU_SECONDS_TOTAL.sample(ticks as f64 / tps, cache.intern(labels)));
         }
 
         // Frequency metrics from /sys/devices/system/cpu/cpuN/cpufreq/*.
         // These don't exist on VMs / hypervisors that don't expose cpufreq,
         // so we skip silently on absence.
-        let cpufreq_dir = format!("/sys/devices/system/cpu/cpu{i}/cpufreq");
+        let cpufreq_dir = cpus.join(format!("cpu{cpu}/cpufreq"));
         let freq_fields: &[(&str, &Family)] = &[
             ("scaling_cur_freq", &NODE_CPU_SCALING_FREQUENCY_HERTZ),
             ("scaling_min_freq", &NODE_CPU_SCALING_FREQUENCY_MIN_HERTZ),
@@ -52,9 +49,9 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
             ("cpuinfo_max_freq", &NODE_CPU_FREQUENCY_MAX_HERTZ),
         ];
         for &(file, family) in freq_fields {
-            if let Some(khz) = read_u64(format!("{cpufreq_dir}/{file}")) {
+            if let Some(khz) = read_u64(cpufreq_dir.join(file)) {
                 let mut labels = Labels::new();
-                labels.insert("cpu".into(), cpu_label.clone());
+                labels.insert("cpu".into(), cpu.to_string());
                 // Values are in kHz; convert to Hz.
                 metrics.push(family.sample(khz as f64 * 1000.0, cache.intern(labels)));
             }
@@ -62,16 +59,45 @@ pub fn collect(cache: &mut LabelCache) -> Result<Vec<Metric>> {
 
         // Governor: emitted as a gauge of 1 with the governor name as a
         // label, matching node_exporter's convention.
-        if let Some(governor) = read_string(&format!("{cpufreq_dir}/scaling_governor")) {
+        if let Some(governor) = read_string(&cpufreq_dir.join("scaling_governor")) {
             let mut labels = Labels::new();
-            labels.insert("cpu".into(), cpu_label.clone());
+            labels.insert("cpu".into(), cpu.to_string());
             labels.insert("governor".into(), governor);
             metrics.push(NODE_CPU_SCALING_GOVERNOR.sample(1.0, cache.intern(labels)));
         }
     }
 
-    metrics.extend(throttles(Path::new("/sys/devices/system/cpu"), cache));
+    metrics.extend(throttles(cpus, cache));
     Ok(metrics)
+}
+
+/// The number of each CPU of `stat`, as its line names it, and its ticks in
+/// each of `MODES`. The kernel leaves out a CPU that is offline, and an old one
+/// the last modes, which are 0 then.
+fn cpu_times(stat: &str) -> Result<Vec<(u32, [u64; MODES.len()])>> {
+    let lines = stat.lines().filter_map(|line| {
+        let (number, counts) = line.strip_prefix("cpu")?.split_once(' ')?;
+        (!number.is_empty()).then_some((line, number, counts))
+    });
+    lines
+        .map(|(line, number, counts)| {
+            let malformed =
+                || Error::Collector(format!("cpu: malformed line in /proc/stat: {line}"));
+            let number = number.parse().map_err(|_| malformed())?;
+            let counts: Vec<u64> = counts
+                .split_whitespace()
+                .take(MODES.len())
+                .map(str::parse)
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|_| malformed())?;
+            if counts.len() < 4 {
+                return Err(malformed());
+            }
+            let mut ticks = [0; MODES.len()];
+            ticks[..counts.len()].copy_from_slice(&counts);
+            Ok((number, ticks))
+        })
+        .collect()
 }
 
 /// The thermal throttle counts (Intel) of the CPUs in the directory `cpus`,
@@ -139,7 +165,7 @@ fn read_u64(path: impl AsRef<Path>) -> Option<u64> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-fn read_string(path: &str) -> Option<String> {
+fn read_string(path: &Path) -> Option<String> {
     Some(std::fs::read_to_string(path).ok()?.trim().to_string())
 }
 
@@ -148,6 +174,73 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// CPU 1 is offline, so the kernel has no line for it, and its directory
+    /// has no frequency.
+    #[test]
+    fn gives_each_cpu_the_number_that_its_line_names() {
+        let dir = std::env::temp_dir().join(format!("ferrometer-stat-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (cpu, khz, governor) in [("cpu0", "100", "performance"), ("cpu2", "300", "powersave")] {
+            let cpufreq = dir.join(cpu).join("cpufreq");
+            fs::create_dir_all(&cpufreq).unwrap();
+            fs::write(cpufreq.join("scaling_cur_freq"), format!("{khz}\n")).unwrap();
+            fs::write(cpufreq.join("scaling_governor"), format!("{governor}\n")).unwrap();
+        }
+        let stat = "cpu  4 0 0 0 0 0 0 0 0 0\n\
+                    cpu0 100 200 300 400 500 600 700 800 900 1000\n\
+                    cpu2 1 2 3 4\n\
+                    intr 5 0\n\
+                    ctxt 6\n";
+        let metrics = collect_from(stat, &dir, &mut LabelCache::new(Labels::new()));
+        fs::remove_dir_all(&dir).unwrap();
+
+        let tps = procfs::ticks_per_second() as f64;
+        let mut expected = Vec::new();
+        for (cpu, ticks, hertz, governor) in [
+            (
+                "0",
+                [100, 200, 300, 400, 500, 600, 700, 800],
+                1e5,
+                "performance",
+            ),
+            ("2", [1, 2, 3, 4, 0, 0, 0, 0], 3e5, "powersave"),
+        ] {
+            for (mode, ticks) in MODES.iter().zip(ticks) {
+                let name = format!("node_cpu_seconds_total cpu={cpu} mode={mode}");
+                expected.push((name, f64::from(ticks) / tps));
+            }
+            expected.push((format!("node_cpu_scaling_frequency_hertz cpu={cpu}"), hertz));
+            let name = format!("node_cpu_scaling_governor cpu={cpu} governor={governor}");
+            expected.push((name, 1.0));
+        }
+        assert_eq!(series(&metrics.unwrap()), expected);
+    }
+
+    #[test]
+    fn refuses_a_line_of_a_cpu_that_is_malformed() {
+        for line in ["cpu0 1 2 3", "cpu0 1 2 x 4", "cpux 1 2 3 4"] {
+            assert!(cpu_times(line).is_err(), "{line}");
+        }
+    }
+
+    /// The name, the labels and the value of each metric.
+    fn series(metrics: &[Metric]) -> Vec<(String, f64)> {
+        metrics
+            .iter()
+            .map(|metric| {
+                let labels: Vec<String> = metric
+                    .labels
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect();
+                (
+                    format!("{} {}", metric.name, labels.join(" ")),
+                    metric.value,
+                )
+            })
+            .collect()
+    }
 
     /// Two packages of two cores each. Each core of the first has two
     /// threads, whose counts can differ, and the numbers of the cores are
@@ -192,20 +285,6 @@ mod tests {
         let metrics = throttles(&dir, &mut LabelCache::new(Labels::new()));
         fs::remove_dir_all(&dir).unwrap();
 
-        let series: Vec<(String, f64)> = metrics
-            .iter()
-            .map(|metric| {
-                let labels: Vec<String> = metric
-                    .labels
-                    .iter()
-                    .map(|(name, value)| format!("{name}={value}"))
-                    .collect();
-                (
-                    format!("{} {}", metric.name, labels.join(" ")),
-                    metric.value,
-                )
-            })
-            .collect();
         let expected = [
             ("node_cpu_core_throttles_total core=0 package=0", 5.0),
             ("node_cpu_core_throttles_total core=4 package=0", 7.0),
@@ -214,7 +293,7 @@ mod tests {
             ("node_cpu_package_throttles_total package=1", 4.0),
         ];
         assert_eq!(
-            series,
+            series(&metrics),
             expected.map(|(name, value)| (name.to_owned(), value))
         );
     }
