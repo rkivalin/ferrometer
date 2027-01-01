@@ -295,7 +295,7 @@
                         "loadavg",
                         "uname"
                       ],
-                      "description": "The sub-collectors to run, as a list of their names. A name that isn't one of them is refused. A sub-collector that can't read a file it needs fails the whole collection, which then gives no metrics.",
+                      "description": "The sub-collectors to run, as a list of their names. A name that isn't one of them is refused. A sub-collector that can't read a file it needs is left out until it can, and the others report.",
                       "items": {
                         "enum": [
                           "cpu",
@@ -346,7 +346,7 @@
                     "max-runtime": {
                       "$ref": "#/$defs/duration",
                       "default": "5s",
-                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. The system collector reads files that answer at once, but asking for the size of a network filesystem whose server doesn't answer can wait. It has to be at least `\"1s\"`.",
+                      "description": "How long a collection may take. A sub-collector that hasn't answered by then, such as `filesystem` when the server of a network filesystem doesn't answer, is left out until it does, and the others report. ferrometer logs `sub-collector doesn't answer, left out until it does` at `warn`. It has to be at least `\"1s\"`.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "net-devices": {

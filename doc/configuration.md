@@ -108,7 +108,9 @@ collection that is still running when the next one is due delays it.
 
 How long a collection may take, as a duration. Default: `"5s"` with
 `type = "unix"` or `"internal"`, and `"15s"` with `type = "prometheus"`. A
-collection that takes longer is ended and gives no metrics.
+collection that takes longer is ended and gives no metrics, but for the
+system collector's, which gives those of every sub-collector that has
+answered.
 
 For a scraper, it has to be longer than
 [`scrape-timeout`](#metricscollectorsnamescrape-timeout), so a

@@ -611,11 +611,11 @@ pub struct UnixCollectorConfig {
     )]
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub interval: DurationSetting,
-    /// How long a collection may take. A collection that takes longer is
-    /// ended and gives no metrics, and ferrometer logs `collector exceeded
-    /// max_runtime, aborted` at `warn`. The system collector reads files
-    /// that answer at once, but asking for the size of a network filesystem
-    /// whose server doesn't answer can wait. It has to be at least `"1s"`.
+    /// How long a collection may take. A sub-collector that hasn't answered
+    /// by then, such as `filesystem` when the server of a network filesystem
+    /// doesn't answer, is left out until it does, and the others report.
+    /// ferrometer logs `sub-collector doesn't answer, left out until it
+    /// does` at `warn`. It has to be at least `"1s"`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_unix_max_runtime"
@@ -665,7 +665,7 @@ pub struct UnixCollectorConfig {
     pub hwmon_chips: String,
     /// The sub-collectors to run, as a list of their names. A name that
     /// isn't one of them is refused. A sub-collector that can't read a file
-    /// it needs fails the whole collection, which then gives no metrics.
+    /// it needs is left out until it can, and the others report.
     #[serde(default = "default_unix_collectors")]
     #[schemars(transform = sub_collector_names)]
     pub collectors: Vec<String>,

@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use procfs::process::{MountInfo, Process};
+use procfs::ProcResult;
+use procfs::process::MountInfo;
 use regex::Regex;
 use tokio::task::JoinHandle;
 
@@ -11,7 +12,8 @@ use crate::collector::families::{
     NODE_FILESYSTEM_FREE_BYTES, NODE_FILESYSTEM_SIZE_BYTES,
 };
 use crate::collector::label_cache::LabelCache;
-use crate::error::Result;
+use crate::collector::unix::reader::Reader;
+use crate::error::{Error, Result};
 use crate::signal::{Labels, Metric};
 
 const IGNORED_FS_TYPES: &[&str] = &[
@@ -93,7 +95,7 @@ struct Call {
 /// doesn't answer. They outlive a collection that is dropped, so that the
 /// threads they hold are at most one for each mount that hangs, and
 /// `CALLS_AT_A_TIME` more during a collection.
-pub struct StatvfsCalls {
+struct StatvfsCalls {
     collector: String,
     statvfs: Statvfs,
     calls: HashMap<MountKey, Call>,
@@ -101,7 +103,7 @@ pub struct StatvfsCalls {
 
 impl StatvfsCalls {
     /// No calls yet, for the collector with the name `collector` in the log.
-    pub fn new(collector: &str) -> Self {
+    fn new(collector: &str) -> Self {
         Self {
             collector: collector.to_string(),
             statvfs: Arc::new(statvfs),
@@ -187,42 +189,96 @@ impl StatvfsCalls {
     }
 }
 
-pub async fn collect(
-    cache: &mut LabelCache,
-    calls: &mut StatvfsCalls,
-    mount_filter: &Regex,
-    type_filter: &Regex,
-    dedupe_devices: bool,
-) -> Result<Vec<Metric>> {
-    // /proc/self/mountinfo carries the per-mount root and major:minor that
-    // /proc/mounts lacks — both are required to identify bind mounts.
-    let mounts = Process::myself()
-        .and_then(|p| p.mountinfo())
-        .map_err(|e| crate::error::Error::Collector(format!("filesystem: {e}")))?;
+/// The mounted filesystems that a collector reports.
+pub struct Filesystems {
+    mounts: Reader<Vec<MountInfo>>,
+    calls: StatvfsCalls,
+    cache: LabelCache,
+}
 
-    let mut metrics = Vec::new();
-    let mounts = reported_mounts(mounts, mount_filter, type_filter, dedupe_devices);
-    for (mount, usage) in calls.usage(mounts).await {
-        let mountpoint = match mount.mount_point.to_str() {
-            Some(s) => s.to_string(),
-            None => continue,
+impl Filesystems {
+    /// The filesystems with a mount point that `mount_filter` takes and a
+    /// type that `type_filter` does, for the collector with the name
+    /// `collector` in the log.
+    pub fn new(
+        collector: &str,
+        cache: LabelCache,
+        mount_filter: Regex,
+        type_filter: Regex,
+        dedupe_devices: bool,
+    ) -> Self {
+        let mounts = move || {
+            // /proc/self/mountinfo carries the per-mount root and major:minor
+            // that /proc/mounts lacks — both are required to identify bind
+            // mounts.
+            let table = std::fs::read("/proc/self/mountinfo")
+                .map_err(|e| Error::Collector(format!("filesystem: {e}")))?;
+            let mounts =
+                parse_mounts(&table).map_err(|e| Error::Collector(format!("filesystem: {e}")))?;
+            Ok(reported_mounts(
+                mounts,
+                &mount_filter,
+                &type_filter,
+                dedupe_devices,
+            ))
         };
-        let device = mount.mount_source.clone().unwrap_or_default();
-
-        let mut labels = Labels::new();
-        labels.insert("device".into(), device);
-        labels.insert("mountpoint".into(), mountpoint);
-        labels.insert("fstype".into(), mount.fs_type.clone());
-        let labels = cache.intern(labels);
-
-        metrics.push(NODE_FILESYSTEM_SIZE_BYTES.sample(usage.size, labels.clone()));
-        metrics.push(NODE_FILESYSTEM_FREE_BYTES.sample(usage.free, labels.clone()));
-        metrics.push(NODE_FILESYSTEM_AVAIL_BYTES.sample(usage.available, labels.clone()));
-        metrics.push(NODE_FILESYSTEM_FILES.sample(usage.files, labels.clone()));
-        metrics.push(NODE_FILESYSTEM_FILES_FREE.sample(usage.files_free, labels));
+        Self {
+            mounts: Reader::new(mounts),
+            calls: StatvfsCalls::new(collector),
+            cache,
+        }
     }
 
-    Ok(metrics)
+    /// Whether the table of the mounts isn't being read for an earlier
+    /// collection.
+    pub fn is_free(&mut self) -> bool {
+        self.mounts.is_free()
+    }
+
+    pub async fn collect(&mut self) -> Result<Vec<Metric>> {
+        let mounts = self.mounts.read().await?;
+        let mut metrics = Vec::new();
+        for (mount, usage) in self.calls.usage(mounts).await {
+            let mountpoint = match mount.mount_point.to_str() {
+                Some(s) => s.to_string(),
+                None => continue,
+            };
+            let device = mount.mount_source.clone().unwrap_or_default();
+
+            let mut labels = Labels::new();
+            labels.insert("device".into(), device);
+            labels.insert("mountpoint".into(), mountpoint);
+            labels.insert("fstype".into(), mount.fs_type.clone());
+            let labels = self.cache.intern(labels);
+
+            metrics.push(NODE_FILESYSTEM_SIZE_BYTES.sample(usage.size, labels.clone()));
+            metrics.push(NODE_FILESYSTEM_FREE_BYTES.sample(usage.free, labels.clone()));
+            metrics.push(NODE_FILESYSTEM_AVAIL_BYTES.sample(usage.available, labels.clone()));
+            metrics.push(NODE_FILESYSTEM_FILES.sample(usage.files, labels.clone()));
+            metrics.push(NODE_FILESYSTEM_FILES_FREE.sample(usage.files_free, labels));
+        }
+        self.cache.end_collection();
+        Ok(metrics)
+    }
+}
+
+/// The mounts of `table`, in the form of `/proc/self/mountinfo`, without those
+/// whose mount point or source isn't UTF-8, which no label can hold.
+fn parse_mounts(table: &[u8]) -> ProcResult<Vec<MountInfo>> {
+    table
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter(|line| {
+            let mut fields = line.split(|byte| *byte == b' ');
+            let mount_point = fields.nth(4);
+            let source = fields.skip_while(|field| *field != b"-").nth(2);
+            [mount_point, source]
+                .into_iter()
+                .flatten()
+                .all(|field| str::from_utf8(field).is_ok())
+        })
+        .map(|line| MountInfo::from_line(&String::from_utf8_lossy(line)))
+        .collect()
 }
 
 fn reported_mounts(
@@ -309,6 +365,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::collector::Collector;
+    use crate::collector::families::NODE_LOAD1;
+    use crate::collector::unix::{Source, SubCollector, UnixCollector};
     use crate::journal_log;
 
     fn reported(mountinfo: &str) -> Vec<MountInfo> {
@@ -340,6 +399,25 @@ mod tests {
             reported[0].mount_source.as_deref(),
             Some("//nas/shared files")
         );
+    }
+
+    #[test]
+    fn leaves_out_only_the_mounts_with_a_name_that_is_not_utf_8() {
+        let table = b"29 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+30 29 8:1 / /mnt/caf\xe9 rw - ext4 /dev/sda1 rw
+31 29 8:2 / /mnt/caf\xc3\xa9 rw master:1 - ext4 /dev/sdb1 rw
+32 29 0:50 / /mnt/share rw - cifs //nas/caf\xe9 rw
+33 29 8:3 /caf\xe9 /srv rw - ext4 /dev/sdc1 rw
+";
+        let mounts = parse_mounts(table).unwrap();
+        let mount_points: Vec<&str> = mounts
+            .iter()
+            .map(|mount| mount.mount_point.to_str().unwrap())
+            .collect();
+        assert_eq!(mount_points, ["/", "/mnt/caf\u{e9}", "/srv"]);
+
+        let malformed = b"29 1 259:2 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n30 29\n";
+        assert!(parse_mounts(malformed).is_err());
     }
 
     #[test]
@@ -723,5 +801,79 @@ mod tests {
             doesnt_answer("/mnt/10"),
         ];
         assert_eq!(log, expected);
+    }
+
+    #[tokio::test]
+    async fn drops_the_labels_of_the_mounts_that_are_gone() {
+        let mut host = Host::new(&[]);
+        let mut id = 0;
+        let mut filesystems = Filesystems {
+            mounts: Reader::new(move || {
+                id += 1;
+                Ok(vec![mount(id, "ext4", "/dev/sda1", &format!("/mnt/{id}"))])
+            }),
+            calls: std::mem::replace(&mut host.calls, StatvfsCalls::new("system")),
+            cache: LabelCache::new(Labels::new()),
+        };
+        for _ in 0..20 {
+            assert_eq!(filesystems.collect().await.unwrap().len(), 5);
+        }
+        let kept = filesystems.cache.len();
+        assert!(kept <= 3, "{kept} label sets");
+    }
+
+    /// The collector has a filesystem on the host and one that hangs, among
+    /// files that hang and files that don't.
+    #[test]
+    fn leaves_the_rest_of_a_collection_when_a_mount_or_a_file_hangs() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/backup"]);
+            let (release, hangs) = std::sync::mpsc::channel::<()>();
+            let loadavg =
+                |_: &mut LabelCache| Ok(vec![NODE_LOAD1.sample(1.0, Labels::new().into())]);
+            let mounts = host.mounts.clone();
+            let filesystems = Filesystems {
+                mounts: Reader::new(move || Ok(mounts.clone())),
+                calls: std::mem::replace(&mut host.calls, StatvfsCalls::new("system")),
+                cache: LabelCache::new(Labels::new()),
+            };
+            let cache = || LabelCache::new(Labels::new());
+            let hwmon = move |_: &mut LabelCache| {
+                let _ = hangs.recv();
+                Ok(Vec::new())
+            };
+            let mut collector = UnixCollector {
+                name: "system".into(),
+                runtime: Duration::from_secs(1),
+                sub_collectors: vec![
+                    SubCollector::new("hwmon", Source::files(cache(), hwmon)),
+                    SubCollector::new("filesystem", Source::Filesystems(filesystems)),
+                    SubCollector::new("loadavg", Source::files(cache(), loadavg)),
+                ],
+            };
+            let mut reported = Vec::new();
+            for answer in [Answer::Usage, Answer::Never, Answer::Never] {
+                host.answer("/mnt/backup", answer).await;
+                let metrics = tokio::time::timeout(LIMIT, collector.collect()).await;
+                let metrics = metrics.expect("the collection never ends").unwrap();
+                reported.push(metrics.len());
+            }
+            drop(release);
+            assert_eq!(reported, [5 + 5 + 1, 1, 5 + 1]);
+        });
+        let sub_collector = |message: &str, name: &str| {
+            format!("{message} collector=\"system\" sub_collector=\"{name}\"")
+                .replace("> ", ">ferrometer::collector::unix: ")
+        };
+        let hangs = "<4> sub-collector doesn't answer, left out until it does";
+        assert_eq!(
+            log,
+            [
+                sub_collector(hangs, "hwmon"),
+                sub_collector(hangs, "filesystem"),
+                doesnt_answer("/mnt/backup"),
+                sub_collector("<6> sub-collector works again", "filesystem"),
+            ]
+        );
     }
 }

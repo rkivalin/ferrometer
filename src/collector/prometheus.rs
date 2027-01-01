@@ -174,7 +174,9 @@ impl Collector for PrometheusScraper {
 impl PrometheusScraper {
     async fn scrape_and_parse(&mut self) -> Result<Vec<Metric>> {
         let body = self.scrape().await?;
-        self.parse(&body)
+        let metrics = self.parse(&body)?;
+        self.cache.end_collection();
+        Ok(metrics)
     }
 
     /// The metrics of `body`, a scrape in the Prometheus text format: one for
@@ -394,6 +396,34 @@ mod tests {
         });
         let body = scraper(&endpoint).await.scrape().await;
         assert_eq!(body.map_err(|e| e.to_string()), Ok("demo_up 1\n".into()));
+    }
+
+    /// The series of each scrape are new, but for one.
+    #[tokio::test]
+    async fn keeps_no_more_labels_than_the_last_scrapes_have() {
+        let mut scrapes = 0;
+        let endpoint = stand_in::serve(move |mut request| {
+            scrapes += 1;
+            let series = (0..10).map(|n| format!("demo{{path=\"/{scrapes}/{n}\"}} 1\n"));
+            request.answer(
+                "200 OK",
+                "",
+                &("demo_up 1\n".to_string() + &series.collect::<String>()),
+            );
+        });
+        let mut scraper = scraper(&endpoint).await;
+        let mut labels: Vec<Arc<Labels>> = Vec::new();
+        for _ in 0..20 {
+            let metrics = scraper.collect().await.unwrap();
+            let up = metrics.iter().find(|m| &*m.name == "demo_up");
+            labels.push(up.unwrap().labels.clone());
+        }
+        let kept = scraper.cache.len();
+        assert!(kept <= 11 * 3, "{kept} label sets");
+        assert!(
+            labels.iter().all(|each| Arc::ptr_eq(each, &labels[0])),
+            "a series that stays doesn't share its labels"
+        );
     }
 
     /// The endpoint closes the connection before its answer, and then in the

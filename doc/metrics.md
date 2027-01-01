@@ -11,8 +11,8 @@ every collector.
 Each collector collects as soon as ferrometer starts, and then every
 [`interval`](configuration.md#metricscollectorsnameinterval), 15 seconds by
 default. A collection that takes longer than
-[`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) is ended
-and gives nothing. A collector's
+[`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) is
+ended. A collector's
 [`static-labels`](configuration.md#metricscollectorsnamestatic-labels) are
 added to each of its metrics.
 
@@ -57,10 +57,9 @@ needs no privileges.
 
 It runs the sub-collectors that
 [`collectors`](configuration.md#metricscollectorsnamecollectors) lists, all
-nine by default. If a sub-collector can't read a file that it needs, such
-as `/proc/stat`, the whole collection fails: ferrometer logs `collect
-failed` at `warn` and sends nothing of the collector for that time. `md`
-and `hwmon` skip what they can't read instead.
+nine by default. A sub-collector that fails or doesn't answer is left out
+until it works again, and the others go on
+([ferrometer's own log](production.md#ferrometers-own-log)).
 
 ### cpu
 

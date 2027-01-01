@@ -151,8 +151,8 @@ adds to it:
 
 - **The buffer of each forwarder.** A metric in it takes about 60 bytes, so
   a full buffer of the default 100 000 metrics takes about 6 MB.
-- **Series.** ferrometer keeps the labels of each series for as long as it
-  runs, which takes about 1 to 2 kB a series. A scrape target with many
+- **Series.** ferrometer keeps the labels of each series from one collection
+  to the next, which takes about 1 to 2 kB a series. A scrape target with many
   histograms adds the most: with one of 18 000 series, ferrometer took
   30 MB in a test.
 - **The batch of each shipper**, up to
@@ -283,8 +283,8 @@ lines to watch:
 | `journald: cursor write failed, …` | `warn` | Make room on the disk, or make the directory of the cursor file writable. The shipping goes on, but a restart before that sends again what was shipped since. |
 | `journald: cursor write has not ended, …` | `warn` | See why the disk of the cursor file doesn't answer. The shipper ships nothing until it does. `journald: cursor write has ended` at `info` says that it is over. |
 | `journald: saved cursor is no longer in the journal, …` | `warn` | The entries that the journal removed before they were shipped are lost. Raise its limits in `journald.conf` to cover a longer stop or outage. If the line comes after each reboot, keep the journal on the disk with `Storage=persistent` there, and restart ferrometer once it is. |
-| `collect failed` | `warn` | The system collector gave nothing that time. If the line keeps coming, leave the sub-collector that `error` names out of [`collectors`](configuration.md#metricscollectorsnamecollectors). |
-| `collector exceeded max_runtime, aborted` | `warn` | The collector gave nothing that time. If the line keeps coming, look for a network filesystem that is slow to answer, and take only the types of the local ones with [`filesystem-fs-types`](configuration.md#metricscollectorsnamefilesystem-fs-types). |
+| `sub-collector failed, left out until it works again` | `warn` | The metrics of the sub-collector of the system collector that `sub_collector` names are missing. See to what `error` says, or leave the sub-collector out of [`collectors`](configuration.md#metricscollectorsnamecollectors). `sub-collector works again` at `info` says that it is over. |
+| `sub-collector doesn't answer, left out until it does` | `warn` | The metrics of the sub-collector are missing, as it takes longer than [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime). For `hwmon`, look for a sensor or a disk that is failing, or raise `max-runtime` if it is only slow. For `filesystem`, look for a network filesystem that is slow to answer, and take only the types of the local ones with [`filesystem-fs-types`](configuration.md#metricscollectorsnamefilesystem-fs-types). `sub-collector works again` at `info` says that it is over. |
 | `filesystem doesn't answer, left out until it does` | `warn` | Look at the server of the filesystem that `mountpoint` names, whose metrics are missing until it answers. `filesystem answers again` at `info` says that it is over. |
 | `scrape target down` | `warn` | Look at the endpoint. `scrape target recovered` at `info` says that it answers again. |
 

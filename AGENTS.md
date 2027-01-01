@@ -61,17 +61,19 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   a name, labels, a value, a time and whether it is a counter or a gauge:
   it has nothing to do with Unix signals. `collector/unix/` is the system
   collector, with a file for each sub-collector that its `collectors`
-  setting can name, and `collector/prometheus.rs` is the scraper, which
-  adds the series `up`, `scrape_duration_seconds` and
-  `scrape_samples_scraped` of its target. `collector/internal.rs` reports
-  ferrometer itself, in every build: the lag of each log shipper, which the
-  shipper publishes in a `Lag` of `lag.rs`. `collector/families.rs` is the
-  table of the metrics that the collectors make, each with its name, type,
-  labels and help: a collector makes a metric only from a row of it, with
-  `Family::sample`. `collector/label_cache.rs` lets
-  the metrics of a collector share their label sets from one collection to
-  the next. `forwarder/otlphttp.rs` keeps the batches in a buffer, sends
-  them as OTLP over HTTP and retries with backoff.
+  setting can name and `reader.rs`, whose `Reader` calls them on a thread
+  off the runtime, as a read of `/proc` or `/sys` can hang, and
+  `collector/prometheus.rs` is the scraper, which adds the series `up`,
+  `scrape_duration_seconds` and `scrape_samples_scraped` of its target.
+  `collector/internal.rs` reports ferrometer itself, in every build: the
+  lag of each log shipper, which the shipper publishes in a `Lag` of
+  `lag.rs`. `collector/families.rs` is the table of the metrics that the
+  collectors make, each with its name, type, labels and help: a collector
+  makes a metric only from a row of it, with `Family::sample`.
+  `collector/label_cache.rs` lets the metrics of a collector share their
+  label sets from one collection to the next. `forwarder/otlphttp.rs` keeps
+  the batches in a buffer, sends them as OTLP over HTTP and retries with
+  backoff.
 - `log/` has the log shippers, which only a build with both log features
   has. `shipper.rs` moves batches from a source to a sink, as `source.rs`
   and `sink.rs` define them: it retries with backoff, splits a batch that
