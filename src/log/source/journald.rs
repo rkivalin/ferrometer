@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use systemd::journal::{Journal, JournalRecord, OpenOptions};
+use systemd::journal::{Journal, JournalEntryField, JournalRecord, OpenOptions};
 use tokio::io::unix::AsyncFd;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -203,7 +203,7 @@ impl JournaldSource {
     }
 
     /// Wait for the journal to signal that new entries may be available,
-    /// then call process() to consume the notification so next_entry() can
+    /// then call process() to consume the notification so next_record() can
     /// see appended data.
     async fn wait_for_journal_event(&mut self) -> Result<()> {
         let mut guard = self
@@ -230,9 +230,32 @@ impl JournaldSource {
             && (self.batch_max_bytes == 0 || batch.approx_bytes < self.batch_max_bytes)
     }
 
+    /// Step to the next entry of the journal and read its fields, or give
+    /// `None` at the end of the journal. After an error the journal stands on
+    /// the entry that failed, and the next call goes on behind it.
+    fn next_record(&mut self) -> Result<Option<JournalRecord>> {
+        let advanced = self
+            .journal
+            .next()
+            .map_err(|e| Error::Source(format!("next: {e}")))?;
+        if advanced == 0 {
+            return Ok(None);
+        }
+        let mut record = JournalRecord::new();
+        self.journal.restart_data();
+        while let Some(field) = self
+            .journal
+            .enumerate_data()
+            .map_err(|e| Error::Source(format!("enumerate_data: {e}")))?
+        {
+            add_field(&mut record, &field);
+        }
+        Ok(Some(record))
+    }
+
     /// Read available entries into `batch` until it is full by count
     /// (`batch_size`) or by approximate bytes (`batch_max_bytes`), advancing
-    /// the journal cursor. Does not block — returns as soon as next_entry()
+    /// the journal cursor. Does not block — returns as soon as next_record()
     /// returns None.
     ///
     /// The byte cap is enforced *before* an entry is admitted: if the next
@@ -245,11 +268,7 @@ impl JournaldSource {
         while self.batch_has_room(batch) {
             let (entry, cursor) = match self.pending.take() {
                 Some(p) => p,
-                None => match self
-                    .journal
-                    .next_entry()
-                    .map_err(|e| Error::Source(format!("next_entry: {e}")))?
-                {
+                None => match self.next_record()? {
                     Some(record) => {
                         let cursor = self
                             .journal
@@ -385,6 +404,17 @@ impl JournaldSource {
             self.drain_available(batch)?;
         }
         Ok(())
+    }
+}
+
+/// Add `field` to `record`, in place of an earlier one with its name. A field
+/// without a value, which only a damaged journal has, is left out.
+fn add_field(record: &mut JournalRecord, field: &JournalEntryField<'_>) {
+    if let Some(value) = field.value() {
+        record.insert(
+            String::from_utf8_lossy(field.name()).into(),
+            String::from_utf8_lossy(value).into(),
+        );
     }
 }
 
@@ -696,6 +726,24 @@ mod tests {
     use super::*;
     use crate::config::DurationSetting;
     use crate::journal_log::logged;
+
+    #[test]
+    fn a_field_without_a_value_is_left_out_of_the_record() {
+        let mut record = JournalRecord::new();
+        for field in [
+            &b"MESSAGE=first"[..],
+            b"\0\0\0\0",
+            b"PRIORITY",
+            b"",
+            b"EMPTY=",
+            b"MESSAGE=a=b \xff",
+        ] {
+            add_field(&mut record, &field.into());
+        }
+        let expected = [("EMPTY", ""), ("MESSAGE", "a=b \u{fffd}")]
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(record, JournalRecord::from(expected));
+    }
 
     #[tokio::test]
     async fn failed_cursor_write_leaves_file_behind_until_a_later_write_succeeds() {
