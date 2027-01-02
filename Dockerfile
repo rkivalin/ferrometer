@@ -57,11 +57,13 @@ export "CC_$( printf '%s\n' "$target" | tr - _ )=$linker"
 export "PKG_CONFIG_ALLOW_CROSS_$( printf '%s\n' "$target" | tr - _ )=1"
 export "PKG_CONFIG_LIBDIR_$( printf '%s\n' "$target" | tr - _ )=/usr/lib/$arch-linux-gnu/pkgconfig:/usr/share/pkgconfig"
 cargo build --release --locked --target "$target"
+mkdir /out
+cp "target/$target/release/ferrometer" /out/ferrometer
+# After the copy: cargo builds the binary again for the tests, with the
+# features that only the dev-dependencies ask for, in the same place.
 if [ "$TARGETARCH" = "$BUILDARCH" ]; then
   cargo test --release --locked --target "$target"
 fi
-mkdir /out
-cp "target/$target/release/ferrometer" /out/ferrometer
 EOF
 # What the packages depend on: the libraries the binary loads, and the newest
 # versions of glibc's and libsystemd's symbols that it uses.
