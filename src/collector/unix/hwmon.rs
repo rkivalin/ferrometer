@@ -103,10 +103,6 @@ const SENSOR_TYPES: &[SensorType] = &[
     },
 ];
 
-/// Sensor properties worth exporting, and whether the value carries the
-/// sensor's unit — an alarm is a latched 0/1 flag, not a reading. Everything
-/// else hwmon exposes (hysteresis, enable toggles, pwm curves, fault counts)
-/// is skipped to keep the series count bounded.
 /// Unset temperature limits, in the millidegrees hwmon reports. NVMe encodes
 /// thresholds as a u16 of Kelvin, so "no limit configured" arrives as 0 K or
 /// 65535 K — a -273.15 C floor and a 65261.85 C ceiling. No hardware has
@@ -114,6 +110,10 @@ const SENSOR_TYPES: &[SensorType] = &[
 /// `input / max` headroom ratio, so drop them rather than export a fiction.
 const TEMP_SENTINELS: [f64; 2] = [-273_150.0, 65_261_850.0];
 
+/// Sensor properties worth exporting, and whether the value carries the
+/// sensor's unit — an alarm is a latched 0/1 flag, not a reading. Everything
+/// else hwmon exposes (hysteresis, enable toggles, pwm curves, fault counts)
+/// is skipped to keep the series count bounded.
 const PROPERTIES: &[(&str, bool)] = &[
     ("input", true),
     ("min", true),

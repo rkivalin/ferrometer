@@ -38,6 +38,11 @@ const HEAD_START: Duration = Duration::from_millis(100);
 /// doesn't end it first and lose what it has.
 const MARGIN: Duration = Duration::from_millis(100);
 
+/// How many collections in a row a sub-collector that was left out has to
+/// answer before the log says that it works again. One whose time lies
+/// around `max-runtime` would have a line at every collection otherwise.
+const COLLECTIONS_TO_WORK_AGAIN: u32 = 3;
+
 /// Reads the host with its sub-collectors. One that fails, or hasn't answered
 /// when the collection has to end, is left out, and the others report.
 pub struct UnixCollector {
@@ -203,6 +208,9 @@ struct SubCollector {
     fails: bool,
     /// Whether the log has said, since it last worked, that it doesn't answer.
     hangs: bool,
+    /// How many collections in a row it has answered since the log said that
+    /// it fails or doesn't answer.
+    answered: u32,
 }
 
 impl SubCollector {
@@ -212,27 +220,32 @@ impl SubCollector {
             source,
             fails: false,
             hangs: false,
+            answered: 0,
         }
     }
 
     /// The metrics of `answer`, at the end of a collection of `collector`. The
     /// log says it when the sub-collector begins to be left out, and when it
-    /// works again.
+    /// has answered `COLLECTIONS_TO_WORK_AGAIN` collections in a row since.
     fn metrics_of(&mut self, answer: Answer, collector: &str) -> Vec<Metric> {
         match answer {
             Answer::Metrics(Ok(metrics)) => {
                 if self.fails || self.hangs {
-                    tracing::info!(
-                        collector,
-                        sub_collector = self.name,
-                        "sub-collector works again"
-                    );
+                    self.answered += 1;
+                    if self.answered == COLLECTIONS_TO_WORK_AGAIN {
+                        tracing::info!(
+                            collector,
+                            sub_collector = self.name,
+                            "sub-collector works again"
+                        );
+                        self.fails = false;
+                        self.hangs = false;
+                    }
                 }
-                self.fails = false;
-                self.hangs = false;
                 return metrics;
             }
             Answer::Metrics(Err(error)) => {
+                self.answered = 0;
                 if !self.fails {
                     self.fails = true;
                     tracing::warn!(
@@ -244,6 +257,7 @@ impl SubCollector {
                 }
             }
             Answer::Waiting | Answer::Hangs => {
+                self.answered = 0;
                 if !self.hangs {
                     self.hangs = true;
                     tracing::warn!(
@@ -405,7 +419,7 @@ mod tests {
             }
 
             host.set("disk", Reads::Metrics).await;
-            for _ in 0..2 {
+            for _ in 0..4 {
                 assert_eq!(host.collect().await, ["cpu", "disk", "md"]);
             }
         });
@@ -467,7 +481,7 @@ mod tests {
             assert_eq!(host.collect().await, ["cpu", "hwmon", "uname"]);
             assert_eq!(host.reads_of("hwmon"), 2, "the late read is reported");
             host.set("md", Reads::Metrics).await;
-            for _ in 0..2 {
+            for _ in 0..4 {
                 assert_eq!(host.collect().await, ["cpu", "hwmon", "md", "uname"]);
             }
         });
@@ -480,6 +494,29 @@ mod tests {
                 format!("{doesnt_answer} sub_collector=\"md\""),
                 format!("{works_again} sub_collector=\"hwmon\""),
                 format!("{works_again} sub_collector=\"md\""),
+            ]
+        );
+    }
+
+    #[test]
+    fn says_once_that_a_sub_collector_that_answers_now_and_then_works_again() {
+        let log = log_of(async {
+            let mut host = Host::new(&["cpu", "hwmon"]);
+            for _ in 0..3 {
+                host.set("hwmon", Reads::Never).await;
+                assert_eq!(host.collect().await, ["cpu"]);
+                host.set("hwmon", Reads::Metrics).await;
+                for _ in 0..COLLECTIONS_TO_WORK_AGAIN - 1 {
+                    assert_eq!(host.collect().await, ["cpu", "hwmon"]);
+                }
+            }
+            assert_eq!(host.collect().await, ["cpu", "hwmon"]);
+        });
+        assert_eq!(
+            log,
+            [
+                "<4>sub-collector doesn't answer, left out until it does sub_collector=\"hwmon\"",
+                "<6>sub-collector works again sub_collector=\"hwmon\"",
             ]
         );
     }

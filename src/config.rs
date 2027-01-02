@@ -560,8 +560,7 @@ pub struct PrometheusCollectorConfig {
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub scrape_timeout: DurationSetting,
     /// How long a collection may take. A collection that takes longer is
-    /// ended and gives no metrics, and ferrometer logs `collector exceeded
-    /// max_runtime, aborted` at `warn`. It has to be longer than
+    /// ended and gives no metrics. It has to be longer than
     /// `scrape-timeout`, as a scrape that `max-runtime` ends gives no `up`
     /// sample: a configuration where it isn't, also where one of the two is
     /// the default, is refused.
@@ -699,10 +698,9 @@ pub struct InternalCollectorConfig {
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub interval: DurationSetting,
     /// How long a collection may take. A collection that takes longer is
-    /// ended and gives no metrics, and ferrometer logs `collector exceeded
-    /// max_runtime, aborted` at `warn`. The collector of ferrometer itself
-    /// waits for nothing, so the default is always enough. It has to be at
-    /// least `"1s"`.
+    /// ended and gives no metrics. The collector of ferrometer itself waits
+    /// for nothing, so the default is always enough. It has to be at least
+    /// `"1s"`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_internal_max_runtime"

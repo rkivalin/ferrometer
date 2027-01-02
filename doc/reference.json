@@ -427,7 +427,7 @@
                     "max-runtime": {
                       "$ref": "#/$defs/duration",
                       "default": "15s",
-                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. It has to be longer than `scrape-timeout`, as a scrape that `max-runtime` ends gives no `up` sample: a configuration where it isn't, also where one of the two is the default, is refused.",
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics. It has to be longer than `scrape-timeout`, as a scrape that `max-runtime` ends gives no `up` sample: a configuration where it isn't, also where one of the two is the default, is refused.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "password": {
@@ -486,7 +486,7 @@
                     "max-runtime": {
                       "$ref": "#/$defs/duration",
                       "default": "5s",
-                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics, and ferrometer logs `collector exceeded max_runtime, aborted` at `warn`. The collector of ferrometer itself waits for nothing, so the default is always enough. It has to be at least `\"1s\"`.",
+                      "description": "How long a collection may take. A collection that takes longer is ended and gives no metrics. The collector of ferrometer itself waits for nothing, so the default is always enough. It has to be at least `\"1s\"`.",
                       "pattern": "^0*[1-9][0-9]*[smh]$"
                     },
                     "static-labels": {
