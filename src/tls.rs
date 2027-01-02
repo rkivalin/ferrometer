@@ -12,13 +12,20 @@ pub async fn configure(
 ) -> Result<reqwest::ClientBuilder> {
     if let Some(ca_path) = &cfg.ca_cert_file {
         let pem = read_pem(ca_path).await?;
-        for cert in reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| {
+        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| {
             Error::Config(format!(
                 "ca-cert-file {}: parse failed: {}",
                 ca_path.display(),
                 with_sources(&e)
             ))
-        })? {
+        })?;
+        if certs.is_empty() {
+            return Err(Error::Config(format!(
+                "ca-cert-file {}: holds no certificate",
+                ca_path.display()
+            )));
+        }
+        for cert in certs {
             builder = builder.add_root_certificate(cert);
         }
     }
@@ -93,6 +100,28 @@ mod tests {
             "builder error: unexpected error: Invalid identity PEM file",
         ]) {
             assert!(error.ends_with(reason), "no `{reason}` in: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_authorities_without_a_certificate() {
+        let path =
+            std::env::temp_dir().join(format!("ferrometer-tls-test-empty-{}", std::process::id()));
+        let mut errors = Vec::new();
+        for content in ["", "# no certificate\n"] {
+            std::fs::write(&path, content).unwrap();
+            let config = TlsConfig {
+                ca_cert_file: Some(path.clone()),
+                ..Default::default()
+            };
+            let configured = configure(reqwest::Client::builder(), &config).await;
+            errors.push(configured.unwrap_err().to_string());
+        }
+        std::fs::remove_file(&path).unwrap();
+
+        let reason = format!("ca-cert-file {}: holds no certificate", path.display());
+        for error in errors {
+            assert!(error.ends_with(&reason), "no `{reason}` in: {error}");
         }
     }
 }

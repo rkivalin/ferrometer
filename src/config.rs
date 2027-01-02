@@ -56,8 +56,8 @@ pub struct TlsConfig {
     /// A file of the certificates of authorities to trust on top of those
     /// that the system trusts, in PEM: for an endpoint whose certificate a
     /// private authority issued. It works with or without a client
-    /// certificate. A file that ferrometer can't read or parse stops it when
-    /// it starts. It takes placeholders.
+    /// certificate. A file that ferrometer can't read or parse, or that holds
+    /// no certificate, stops it when it starts. It takes placeholders.
     pub ca_cert_file: Option<PathBuf>,
 }
 

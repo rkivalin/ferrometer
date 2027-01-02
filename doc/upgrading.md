@@ -41,6 +41,16 @@ but an older version refuses the settings that it doesn't know.
 
 ## What an upgrade asks
 
+### After 1.151
+
+An upgrade from `1.151` or older:
+
+- **A `ca-cert-file` that holds no certificate stops ferrometer when it
+  starts**, where it was taken as no authority at all. `config-check`
+  doesn't read the file, so before the upgrade look at each file that a
+  `ca-cert-file` names: it has a `-----BEGIN CERTIFICATE-----` line, or the
+  setting is taken out.
+
 ### After 1.143
 
 An upgrade from `1.143` or older:
