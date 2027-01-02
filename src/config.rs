@@ -612,10 +612,11 @@ pub struct UnixCollectorConfig {
     #[schemars(with = "DurationText", extend("pattern" = NOT_ZERO))]
     pub interval: DurationSetting,
     /// How long a collection may take. A sub-collector that hasn't answered
-    /// by then, such as `filesystem` when the server of a network filesystem
-    /// doesn't answer, is left out until it does, and the others report.
-    /// ferrometer logs `sub-collector doesn't answer, left out until it
-    /// does` at `warn`. It has to be at least `"1s"`.
+    /// by then, such as `hwmon` when a sensor doesn't answer, is left out
+    /// until it does, and the others report. ferrometer logs `sub-collector
+    /// doesn't answer, left out until it does` at `warn`. Of `filesystem`,
+    /// only the filesystems that haven't answered lack their size and free
+    /// space. It has to be at least `"1s"`.
     #[serde(
         deserialize_with = "deserialize_duration",
         default = "default_unix_max_runtime"

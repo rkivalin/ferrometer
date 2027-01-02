@@ -124,9 +124,7 @@ impl Collector for UnixCollector {
         // only while they are waited for.
         waiting.sort_by_key(|(source, _)| matches!(source, Source::Files(_)));
         for (source, answer) in waiting {
-            if let Ok(result) = timeout_at(end, source.metrics()).await {
-                *answer = Answer::Metrics(result);
-            }
+            *answer = source.answer(end).await;
         }
 
         let mut metrics = Vec::new();
@@ -188,11 +186,13 @@ impl Source {
         }
     }
 
-    async fn metrics(&mut self) -> Result<Vec<Metric>> {
-        match self {
-            Self::Files(files) => files.read().await,
-            Self::Filesystems(filesystems) => filesystems.collect().await,
-        }
+    /// What it gives by `end`.
+    async fn answer(&mut self, end: Instant) -> Answer {
+        let result = match self {
+            Self::Files(files) => timeout_at(end, files.read()).await.ok(),
+            Self::Filesystems(filesystems) => filesystems.collect(end).await,
+        };
+        result.map_or(Answer::Waiting, Answer::Metrics)
     }
 }
 
@@ -419,6 +419,13 @@ mod tests {
         );
     }
 
+    async fn metrics_from(source: &mut Source) -> Result<Vec<Metric>> {
+        match source.answer(Instant::now() + LIMIT).await {
+            Answer::Metrics(result) => result,
+            _ => panic!("the sub-collector doesn't answer"),
+        }
+    }
+
     #[tokio::test]
     async fn drops_the_labels_of_a_series_that_is_gone() {
         let mut disk = 0;
@@ -427,11 +434,11 @@ mod tests {
             let labels = cache.intern([("device".to_string(), disk.to_string())].into());
             Ok(vec![NODE_LOAD1.sample(1.0, labels)])
         });
-        let metrics = disks.metrics().await.unwrap();
+        let metrics = metrics_from(&mut disks).await.unwrap();
         let first = Arc::downgrade(&metrics[0].labels);
         drop(metrics);
         for _ in 0..4 {
-            disks.metrics().await.unwrap();
+            metrics_from(&mut disks).await.unwrap();
         }
         assert!(first.upgrade().is_none(), "the labels are still kept");
     }
@@ -539,7 +546,7 @@ mod tests {
         assert_eq!(names, crate::config::SUB_COLLECTORS);
         let mut reported = 0;
         for sub in &mut collector.sub_collectors {
-            let metrics = sub.source.metrics().await.unwrap_or_default();
+            let metrics = metrics_from(&mut sub.source).await.unwrap_or_default();
             families::assert_of_families(&metrics, &families::of(&sub.name));
             reported += metrics.len();
         }

@@ -1,11 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::future::poll_fn;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 use procfs::ProcResult;
 use procfs::process::MountInfo;
 use regex::Regex;
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
 
 use crate::collector::families::{
     NODE_FILESYSTEM_AVAIL_BYTES, NODE_FILESYSTEM_DEVICE_ERROR, NODE_FILESYSTEM_FILES,
@@ -62,40 +67,66 @@ struct Usage {
     files_free: f64,
 }
 
-fn statvfs(path: &Path) -> nix::Result<Usage> {
-    let stat = nix::sys::statvfs::statvfs(path)?;
-    let frsize = stat.fragment_size() as f64;
-    Ok(Usage {
-        size: stat.blocks() as f64 * frsize,
-        free: stat.blocks_free() as f64 * frsize,
-        available: stat.blocks_available() as f64 * frsize,
-        files: stat.files() as f64,
-        files_free: stat.files_free() as f64,
-    })
+async fn statvfs(path: PathBuf) -> nix::Result<Usage> {
+    let call = tokio::task::spawn_blocking(move || {
+        let stat = nix::sys::statvfs::statvfs(&path)?;
+        let frsize = stat.fragment_size() as f64;
+        Ok(Usage {
+            size: stat.blocks() as f64 * frsize,
+            free: stat.blocks_free() as f64 * frsize,
+            available: stat.blocks_available() as f64 * frsize,
+            files: stat.files() as f64,
+            files_free: stat.files_free() as f64,
+        })
+    });
+    call.await.unwrap_or(Err(nix::Error::EIO))
 }
 
-type Statvfs = Arc<dyn Fn(&Path) -> nix::Result<Usage> + Send + Sync>;
+type Statvfs =
+    Arc<dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = nix::Result<Usage>> + Send>> + Send + Sync>;
 
-/// A mount by its ID and its mount point. A call of `statvfs` that hangs
-/// keeps the ID from being used again, so another mount that takes the place
-/// of the one that hangs differs from it.
-type MountKey = (i32, PathBuf);
+/// A mount by all that tells it from another one. The kernel gives the ID of
+/// a mount that is gone out again, and the device number of a network
+/// filesystem too.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MountKey {
+    id: i32,
+    device: String,
+    fs_type: String,
+    source: Option<String>,
+    mount_point: PathBuf,
+}
 
 fn key(mount: &MountInfo) -> MountKey {
-    (mount.mnt_id, mount.mount_point.clone())
+    MountKey {
+        id: mount.mnt_id,
+        device: mount.majmin.clone(),
+        fs_type: mount.fs_type.clone(),
+        source: mount.mount_source.clone(),
+        mount_point: mount.mount_point.clone(),
+    }
+}
+
+struct Reply {
+    usage: nix::Result<Usage>,
+    took: Duration,
 }
 
 struct Call {
-    usage: JoinHandle<nix::Result<Usage>>,
-    /// Whether the mount is left out until a call succeeds.
-    left_out: bool,
+    reply: JoinHandle<Reply>,
+    /// How long a collection had for the mount: the one that waited for it,
+    /// or a later one that had more time.
+    patience: Duration,
+    /// Whether the log has said that the mount doesn't answer in time, and
+    /// not yet that it does again.
+    late: bool,
 }
 
 /// The calls of `statvfs` that a collector has in flight, one at most for
 /// each mount, as one blocks for as long as the server of a network mount
-/// doesn't answer. They outlive a collection that is dropped, so that the
-/// threads they hold are at most one for each mount that hangs, and
-/// `CALLS_AT_A_TIME` more during a collection.
+/// doesn't answer. They outlive the collection that starts them, so that the
+/// threads they hold are at most one for each mount that doesn't answer in
+/// time, and `CALLS_AT_A_TIME` more during a collection.
 struct StatvfsCalls {
     collector: String,
     statvfs: Statvfs,
@@ -107,88 +138,171 @@ impl StatvfsCalls {
     fn new(collector: &str) -> Self {
         Self {
             collector: collector.to_string(),
-            statvfs: Arc::new(statvfs),
+            statvfs: Arc::new(|path| Box::pin(statvfs(path))),
             calls: HashMap::new(),
         }
     }
 
     /// Each of `mounts` with its usage, or without one if its `statvfs`
-    /// fails. A mount whose call from an earlier collection hasn't returned
-    /// has none, and gets no call of its own, until one succeeds.
-    async fn usage(&mut self, mut mounts: Vec<MountInfo>) -> Vec<(MountInfo, Option<Usage>)> {
+    /// fails or hasn't returned by `end`, where the collection stops waiting.
+    /// After that, no collection waits for the mount: each one reports what
+    /// its last call has given since the one before, and starts the next,
+    /// until a call takes no more than half the time that a collection has
+    /// for the mount. The log says that the mount answers in time again once
+    /// a collection has waited for it and got its usage.
+    async fn usage(
+        &mut self,
+        mut mounts: Vec<MountInfo>,
+        end: Instant,
+    ) -> Vec<(MountInfo, Option<Usage>)> {
         let present: HashSet<MountKey> = mounts.iter().map(key).collect();
         self.calls
-            .retain(|key, call| present.contains(key) || !call.usage.is_finished());
+            .retain(|key, call| present.contains(key) || !call.reply.is_finished());
 
-        // The mounts of one server are side by side, so that those that hang
-        // with it fall into as few groups, and cost as few collections, as
-        // they can.
+        // The mounts of one server are side by side, so that when more hang
+        // with it than a collection waits for at a time, only those sorted
+        // after them aren't asked before its end.
         mounts.sort_by_cached_key(|mount| {
             let source = mount.mount_source.clone();
             (mount.fs_type.clone(), source, mount.mount_point.clone())
         });
 
-        let mut asked = Vec::new();
-        let mut usages = Vec::new();
-        for mount in mounts {
-            let key = key(&mount);
-            if let Some(call) = self.calls.get_mut(&key)
-                && !call.usage.is_finished()
-            {
-                if !call.left_out {
-                    call.left_out = true;
-                    tracing::warn!(
-                        collector = %self.collector,
-                        mountpoint = mount.mount_point.to_str(),
-                        "filesystem doesn't answer, left out until it does"
-                    );
-                }
-                usages.push((mount, None));
+        let mut usages: HashMap<MountKey, Usage> = HashMap::new();
+        // The late mounts to wait for again, with the patience for each.
+        let mut again: HashMap<MountKey, Duration> = HashMap::new();
+        for mount in &mounts {
+            let key = key(mount);
+            let Some(call) = self.calls.get_mut(&key) else {
                 continue;
-            }
-            if let Some(call) = self.calls.remove(&key) {
+            };
+            if call.reply.is_finished() {
+                let (patience, late) = (call.patience, call.late);
                 // An error, such as that of a soft NFS mount after its
-                // retries, doesn't tell that the next call returns, so no
-                // collection waits for that one.
-                if !matches!(call.usage.await, Ok(Ok(_))) {
-                    self.start(&mount, call.left_out);
-                    usages.push((mount, None));
+                // retries, doesn't tell that the next call returns in time.
+                let mut is_fast = false;
+                if let Ok(Reply {
+                    usage: Ok(usage),
+                    took,
+                }) = (&mut call.reply).await
+                {
+                    usages.insert(key.clone(), usage);
+                    is_fast = took <= patience / 2;
+                }
+                if is_fast {
+                    self.calls.remove(&key);
+                    if late {
+                        again.insert(key, patience);
+                    }
                     continue;
                 }
-                if call.left_out {
+                self.start(mount, patience, late);
+            }
+            self.say_late(mount);
+        }
+
+        let mut rest = mounts.iter();
+        let mut waiting: Vec<&MountInfo> = Vec::new();
+        loop {
+            while waiting.len() < CALLS_AT_A_TIME
+                && let patience = end.saturating_duration_since(Instant::now())
+                && !patience.is_zero()
+                && let Some(mount) = rest.next()
+            {
+                let key = key(mount);
+                if let Some(call) = self.calls.get_mut(&key) {
+                    call.patience = call.patience.max(patience);
+                } else {
+                    self.start(mount, patience, again.remove(&key).is_some());
+                    waiting.push(mount);
+                }
+            }
+            if waiting.is_empty() {
+                break;
+            }
+            let Ok((at, call, usage)) = timeout_at(end, self.first_reply(&waiting)).await else {
+                break;
+            };
+            let mount = waiting.swap_remove(at);
+            if let Some(usage) = usage {
+                usages.insert(key(mount), usage);
+                if call.late {
                     tracing::info!(
                         collector = %self.collector,
                         mountpoint = mount.mount_point.to_str(),
-                        "filesystem answers again"
+                        "filesystem answers in time again"
                     );
                 }
-            }
-            asked.push(mount);
-        }
-
-        for group in asked.chunks(CALLS_AT_A_TIME) {
-            for mount in group {
-                self.start(mount, false);
-            }
-            for mount in group {
-                let key = key(mount);
-                let Some(call) = self.calls.get_mut(&key) else {
-                    continue;
-                };
-                let usage = (&mut call.usage).await;
-                self.calls.remove(&key);
-                let usage = usage.ok().and_then(nix::Result::ok);
-                usages.push((mount.clone(), usage));
+            } else {
+                usages.remove(&key(mount));
+                if call.late {
+                    self.start(mount, call.patience, true);
+                }
             }
         }
-        usages
+        for mount in waiting {
+            self.say_late(mount);
+        }
+        for mount in rest {
+            if let Some(patience) = again.remove(&key(mount)) {
+                self.start(mount, patience, true);
+            }
+        }
+        let with_usage = |mount| {
+            let usage = usages.remove(&key(&mount));
+            (mount, usage)
+        };
+        mounts.into_iter().map(with_usage).collect()
     }
 
-    fn start(&mut self, mount: &MountInfo, left_out: bool) {
-        let statvfs = self.statvfs.clone();
-        let path = mount.mount_point.clone();
-        let usage = tokio::task::spawn_blocking(move || statvfs(&path));
-        self.calls.insert(key(mount), Call { usage, left_out });
+    /// The place in `waiting` of a mount whose call has returned, with the
+    /// call, and the usage if it succeeded. Waits for the first one that
+    /// returns.
+    async fn first_reply(&mut self, waiting: &[&MountInfo]) -> (usize, Call, Option<Usage>) {
+        let keys: Vec<MountKey> = waiting.iter().map(|mount| key(mount)).collect();
+        poll_fn(|cx| {
+            for (at, key) in keys.iter().enumerate() {
+                if let Some(call) = self.calls.get_mut(key)
+                    && let Poll::Ready(reply) = Pin::new(&mut call.reply).poll(cx)
+                    && let Some(call) = self.calls.remove(key)
+                {
+                    let usage = reply.ok().and_then(|reply| reply.usage.ok());
+                    return Poll::Ready((at, call, usage));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    fn start(&mut self, mount: &MountInfo, patience: Duration, late: bool) {
+        let usage = (self.statvfs)(mount.mount_point.clone());
+        let reply = tokio::spawn(async move {
+            let started = Instant::now();
+            let usage = usage.await;
+            Reply {
+                usage,
+                took: started.elapsed(),
+            }
+        });
+        let call = Call {
+            reply,
+            patience,
+            late,
+        };
+        self.calls.insert(key(mount), call);
+    }
+
+    fn say_late(&mut self, mount: &MountInfo) {
+        if let Some(call) = self.calls.get_mut(&key(mount))
+            && !call.late
+        {
+            call.late = true;
+            tracing::warn!(
+                collector = %self.collector,
+                mountpoint = mount.mount_point.to_str(),
+                "filesystem doesn't answer in time, not waited for until it does"
+            );
+        }
     }
 }
 
@@ -238,10 +352,17 @@ impl Filesystems {
         self.mounts.is_free()
     }
 
-    pub async fn collect(&mut self) -> Result<Vec<Metric>> {
-        let mounts = self.mounts.read().await?;
+    /// The metrics of the filesystems, with the usage of those that have
+    /// answered by `end`, or `None` if the table of the mounts isn't read by
+    /// then.
+    pub async fn collect(&mut self, end: Instant) -> Option<Result<Vec<Metric>>> {
+        let mounts = match timeout_at(end, self.mounts.read()).await {
+            Ok(Ok(mounts)) => mounts,
+            Ok(Err(error)) => return Some(Err(error)),
+            Err(_) => return None,
+        };
         let mut metrics = Vec::new();
-        for (mount, usage) in self.calls.usage(mounts).await {
+        for (mount, usage) in self.calls.usage(mounts, end).await {
             let mountpoint = match mount.mount_point.to_str() {
                 Some(s) => s.to_string(),
                 None => continue,
@@ -269,7 +390,7 @@ impl Filesystems {
             metrics.push(NODE_FILESYSTEM_FILES_FREE.sample(usage.files_free, labels));
         }
         self.cache.end_collection();
-        Ok(metrics)
+        Some(Ok(metrics))
     }
 }
 
@@ -382,8 +503,10 @@ fn is_more_canonical(candidate: &MountInfo, current: &MountInfo) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::collector::Collector;
@@ -458,60 +581,68 @@ mod tests {
         assert_eq!(unescape("/mnt/plain"), "/mnt/plain");
     }
 
-    /// How long a test waits for what it expects before it fails.
-    const LIMIT: Duration = Duration::from_secs(10);
+    /// The time between two collections, and how long one takes at most.
+    const INTERVAL: Duration = Duration::from_secs(15);
+    const RUNTIME: Duration = Duration::from_secs(5);
 
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy)]
     enum Answer {
         Usage,
         Error,
         Never,
+        /// The usage, so many seconds after the call.
+        After(u64),
+        /// The usage, after the first number of seconds for every odd call
+        /// and after the second for every even one.
+        Alternates(u64, u64),
     }
 
     /// A stand-in for `statvfs` that gives the usage of every mount point
-    /// that has no other answer in `answers`, and keeps the calls.
+    /// that has no other answer in `answers`, and keeps the calls. The
+    /// number of inodes is the number of the call for the mount point.
     #[derive(Default)]
     struct StandIn {
-        state: Mutex<State>,
-        changed: Condvar,
-    }
-
-    #[derive(Default)]
-    struct State {
-        answers: HashMap<PathBuf, Answer>,
-        calls: Vec<PathBuf>,
-    }
-
-    impl State {
-        fn answer(&self, mount_point: &Path) -> Answer {
-            *self.answers.get(mount_point).unwrap_or(&Answer::Usage)
-        }
+        answers: Mutex<HashMap<PathBuf, Answer>>,
+        calls: Mutex<Vec<PathBuf>>,
+        changed: Notify,
     }
 
     impl StandIn {
-        fn statvfs(&self, path: &Path) -> nix::Result<Usage> {
-            let mut state = self.state.lock().unwrap();
-            state.calls.push(path.into());
-            let state = self
-                .changed
-                .wait_while(state, |state| state.answer(path) == Answer::Never)
-                .unwrap();
-            if state.answer(path) == Answer::Error {
-                return Err(nix::Error::EIO);
+        async fn statvfs(&self, path: PathBuf) -> nix::Result<Usage> {
+            let called = Instant::now();
+            self.calls.lock().unwrap().push(path.clone());
+            let call = self.calls_for(path.to_str().unwrap());
+            loop {
+                let changed = self.changed.notified();
+                let answer = self.answers.lock().unwrap().get(&path).copied();
+                let seconds = match answer.unwrap_or(Answer::Usage) {
+                    Answer::Usage => break,
+                    Answer::Error => return Err(nix::Error::EIO),
+                    Answer::Never => {
+                        changed.await;
+                        continue;
+                    }
+                    Answer::After(seconds) => seconds,
+                    Answer::Alternates(odd, even) => [even, odd][call % 2],
+                };
+                let returns = called + Duration::from_secs(seconds);
+                if timeout_at(returns, changed).await.is_err() {
+                    break;
+                }
             }
             Ok(Usage {
                 size: 4.0,
                 free: 3.0,
                 available: 2.0,
-                files: 1.0,
+                files: call as f64,
                 files_free: 0.0,
             })
         }
 
         fn calls_for(&self, mount_point: &str) -> usize {
-            let state = self.state.lock().unwrap();
-            let calls = state.calls.iter();
-            calls.filter(|path| *path == Path::new(mount_point)).count()
+            let calls = self.calls.lock().unwrap();
+            let path = Path::new(mount_point);
+            calls.iter().filter(|call| *call == path).count()
         }
     }
 
@@ -520,12 +651,13 @@ mod tests {
         MountInfo::from_line(&line).unwrap()
     }
 
-    /// A host with the mounts in `mounts`. Every call returns when it is
-    /// dropped, as the runtime of a test waits for them.
+    /// A host with the mounts in `mounts`, in a time that is paused.
     struct Host {
         mounts: Vec<MountInfo>,
         stand_in: Arc<StandIn>,
         calls: StatvfsCalls,
+        /// How long the last collection took.
+        took: Duration,
     }
 
     impl Host {
@@ -544,83 +676,89 @@ mod tests {
             let mut calls = StatvfsCalls::new("system");
             calls.statvfs = {
                 let stand_in = stand_in.clone();
-                Arc::new(move |path| stand_in.statvfs(path))
+                Arc::new(move |path| {
+                    let stand_in = stand_in.clone();
+                    Box::pin(async move { stand_in.statvfs(path).await })
+                })
             };
             Self {
                 mounts,
                 stand_in,
                 calls,
+                took: Duration::ZERO,
+            }
+        }
+
+        /// The filesystems of a collector on the host, which takes its calls.
+        fn filesystems(&mut self) -> Filesystems {
+            let mounts = self.mounts.clone();
+            Filesystems {
+                mounts: Reader::new(move || Ok(mounts.clone())),
+                calls: std::mem::replace(&mut self.calls, StatvfsCalls::new("system")),
+                cache: LabelCache::new(Labels::new()),
             }
         }
 
         /// Has every call for `mount_point` give `answer`, those in flight
-        /// too, and waits for the ones that return.
+        /// too, and lets the ones return that do.
         async fn answer(&self, mount_point: &str, answer: Answer) {
-            {
-                let mut state = self.stand_in.state.lock().unwrap();
-                state.answers.insert(mount_point.into(), answer);
-            }
-            self.stand_in.changed.notify_all();
-            self.settle().await;
-        }
-
-        async fn settle(&self) {
-            let settled = |((_, mount_point), call): (&MountKey, &Call)| {
-                let state = self.stand_in.state.lock().unwrap();
-                state.answer(mount_point) == Answer::Never || call.usage.is_finished()
-            };
-            while !self.calls.calls.iter().all(settled) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+            let answers = &self.stand_in.answers;
+            answers.lock().unwrap().insert(mount_point.into(), answer);
+            self.stand_in.changed.notify_waiters();
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
 
         fn calls_in_flight(&self) -> usize {
             let calls = self.calls.calls.values();
-            calls.filter(|call| !call.usage.is_finished()).count()
+            calls.filter(|call| !call.reply.is_finished()).count()
+        }
+
+        /// The mount points whose usage a collection reports, each with the
+        /// number of the call that gave it, once the next one is due.
+        async fn usages(&mut self) -> Vec<(String, usize)> {
+            let started = Instant::now();
+            let collection = self.calls.usage(self.mounts.clone(), started + RUNTIME);
+            let usages = collection.await;
+            self.took = started.elapsed();
+            assert!(
+                self.took <= RUNTIME + Duration::from_millis(1),
+                "takes {:?}",
+                self.took
+            );
+            assert_eq!(usages.len(), self.mounts.len(), "mounts with or without");
+            let mut usages: Vec<(String, usize)> = usages
+                .into_iter()
+                .filter_map(|(mount, usage)| {
+                    let mount_point = mount.mount_point.to_str().unwrap();
+                    Some((mount_point.into(), usage?.files as usize))
+                })
+                .collect();
+            usages.sort();
+            tokio::time::sleep_until(started + INTERVAL).await;
+            usages
         }
 
         /// The mount points whose usage a collection reports.
         async fn collect(&mut self) -> Vec<String> {
-            let collection = self.calls.usage(self.mounts.clone());
-            let usages = tokio::time::timeout(LIMIT, collection).await;
-            let usages = usages.expect("the collection waits for a mount that hangs");
-            assert_eq!(usages.len(), self.mounts.len(), "mounts with or without");
-            let mut mount_points: Vec<String> = usages
-                .into_iter()
-                .filter(|(_, usage)| usage.is_some())
-                .map(|(mount, _)| mount.mount_point.to_str().unwrap().into())
-                .collect();
-            mount_points.sort();
-            mount_points
+            let usages = self.usages().await.into_iter();
+            usages.map(|(mount_point, _)| mount_point).collect()
         }
 
-        /// Drops a collection once it has asked each of `hanging`, the mounts
-        /// that hang in the group that it doesn't get past.
-        async fn lose_a_collection(&mut self, hanging: &[&str]) {
-            let stand_in = &self.stand_in;
-            let calls = || hanging.iter().map(|path| stand_in.calls_for(path));
-            let before: Vec<usize> = calls().collect();
-            let asked = async {
-                while calls().zip(&before).any(|(calls, before)| calls == *before) {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            };
-            tokio::select! {
-                _ = self.calls.usage(self.mounts.clone()) => {
-                    panic!("the collection waits for none of {hanging:?}")
-                }
-                asked = tokio::time::timeout(LIMIT, asked) => {
-                    assert!(asked.is_ok(), "the collection doesn't ask all of {hanging:?}")
-                }
+        /// The call for `mount_point` whose usage each of `collections`
+        /// reports, while each reports that of `/`.
+        async fn calls_reported(
+            &mut self,
+            mount_point: &str,
+            collections: usize,
+        ) -> Vec<Option<usize>> {
+            let mut reported = Vec::new();
+            for _ in 0..collections {
+                let usages: HashMap<String, usize> = self.usages().await.into_iter().collect();
+                let root = self.stand_in.calls_for("/");
+                assert_eq!(usages.get("/"), Some(&root), "the usage of /");
+                reported.push(usages.get(mount_point).copied());
             }
-            self.settle().await;
-        }
-    }
-
-    impl Drop for Host {
-        fn drop(&mut self) {
-            self.stand_in.state.lock().unwrap().answers.clear();
-            self.stand_in.changed.notify_all();
+            reported
         }
     }
 
@@ -629,6 +767,7 @@ mod tests {
     fn log_of(test: impl Future<Output = ()>) -> Vec<String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
+            .start_paused(true)
             .build()
             .unwrap();
         let log = journal_log::logged(|| runtime.block_on(test));
@@ -639,13 +778,13 @@ mod tests {
 
     fn doesnt_answer(mount_point: &str) -> String {
         format!(
-            "<4>filesystem doesn't answer, left out until it does collector=system \
-             mountpoint=\"{mount_point}\""
+            "<4>filesystem doesn't answer in time, not waited for until it does \
+             collector=system mountpoint=\"{mount_point}\""
         )
     }
 
     fn answers_again(mount_point: &str) -> String {
-        format!("<6>filesystem answers again collector=system mountpoint=\"{mount_point}\"")
+        format!("<6>filesystem answers in time again collector=system mountpoint=\"{mount_point}\"")
     }
 
     #[test]
@@ -655,18 +794,17 @@ mod tests {
             assert_eq!(host.collect().await, ["/", "/mnt/backup", "/srv"]);
 
             host.answer("/mnt/backup", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/backup"]).await;
+            assert_eq!(host.collect().await, ["/", "/srv"]);
+            assert!(host.took >= RUNTIME, "doesn't wait: {:?}", host.took);
             for _ in 0..3 {
                 assert_eq!(host.collect().await, ["/", "/srv"]);
+                assert_eq!(host.took, Duration::ZERO, "waits for a mount that hangs");
             }
 
             host.answer("/mnt/backup", Answer::Usage).await;
-            assert_eq!(
-                host.stand_in.calls_for("/mnt/backup"),
-                2,
-                "calls for the mount"
-            );
-            for _ in 0..2 {
+            let calls = host.stand_in.calls_for("/mnt/backup");
+            assert_eq!(calls, 2, "calls for the mount");
+            for _ in 0..3 {
                 assert_eq!(host.collect().await, ["/", "/mnt/backup", "/srv"]);
             }
         });
@@ -675,15 +813,181 @@ mod tests {
     }
 
     #[test]
-    fn loses_one_collection_to_all_the_mounts_of_a_group_that_hang() {
+    fn reports_a_mount_that_answers_after_the_end_one_collection_behind() {
         let log = log_of(async {
-            let mut host = Host::new(&["/mnt/a", "/mnt/b", "/"]);
-            host.answer("/mnt/a", Answer::Never).await;
-            host.answer("/mnt/b", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/a", "/mnt/b"]).await;
-            assert_eq!(host.collect().await, ["/"]);
+            let mut host = Host::new(&["/", "/mnt/slow", "/srv"]);
+            host.answer("/mnt/slow", Answer::After(7)).await;
+            assert_eq!(host.calls_reported("/mnt/slow", 1).await, [None]);
+            for call in 1..5 {
+                let reported = host.calls_reported("/mnt/slow", 1).await;
+                assert_eq!(reported, [Some(call)]);
+                assert_eq!(host.took, Duration::ZERO, "waits for a slow mount");
+                let calls = host.stand_in.calls_for("/mnt/slow");
+                assert_eq!(calls, call + 1, "calls for the mount");
+            }
         });
-        assert_eq!(log, [doesnt_answer("/mnt/a"), doesnt_answer("/mnt/b")]);
+        assert_eq!(log, [doesnt_answer("/mnt/slow")]);
+    }
+
+    #[test]
+    fn reports_each_usage_of_a_mount_slower_than_the_interval_once() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/slow"]);
+            host.answer("/mnt/slow", Answer::After(20)).await;
+            assert_eq!(
+                host.calls_reported("/mnt/slow", 7).await,
+                [None, None, Some(1), None, Some(2), None, Some(3)]
+            );
+            assert_eq!(host.took, Duration::ZERO, "waits for a slow mount");
+        });
+        assert_eq!(log, [doesnt_answer("/mnt/slow")]);
+    }
+
+    /// At 3 seconds the mount answers before the end of a collection, but
+    /// not by enough for one to wait for it again.
+    #[test]
+    fn waits_again_for_a_mount_once_it_is_fast() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/slow"]);
+            for first in [1, 11] {
+                host.answer("/mnt/slow", Answer::After(7)).await;
+                let reported = host.calls_reported("/mnt/slow", 3).await;
+                assert_eq!(reported, [None, Some(first), Some(first + 1)]);
+
+                host.answer("/mnt/slow", Answer::After(3)).await;
+                let reported = host.calls_reported("/mnt/slow", 4).await;
+                assert_eq!(reported, [2, 3, 4, 5].map(|call| Some(first + call)));
+                assert_eq!(host.took, Duration::ZERO, "waits for a slow mount");
+
+                host.answer("/mnt/slow", Answer::After(2)).await;
+                let reported = host.calls_reported("/mnt/slow", 3).await;
+                assert_eq!(reported, [6, 8, 9].map(|call| Some(first + call)));
+                assert_eq!(host.took.as_secs(), 2, "doesn't wait for a fast mount");
+            }
+        });
+        let episode = [doesnt_answer("/mnt/slow"), answers_again("/mnt/slow")];
+        assert_eq!(log, [episode.clone(), episode].concat());
+    }
+
+    #[test]
+    fn waits_for_a_mount_that_answers_before_the_end() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/slow"]);
+            host.answer("/mnt/slow", Answer::After(4)).await;
+            assert_eq!(
+                host.calls_reported("/mnt/slow", 3).await,
+                [Some(1), Some(2), Some(3)]
+            );
+        });
+        assert!(log.is_empty(), "{log:?}");
+    }
+
+    /// Each of the mounts answers in less than half the time of a collection,
+    /// but the last one is asked when most of it is over.
+    #[test]
+    fn keeps_to_one_way_with_a_mount_that_is_asked_late() {
+        let mount_points: Vec<String> = (10..43).map(|n| format!("/mnt/{n}")).collect();
+        let mount_points: Vec<&str> = mount_points.iter().map(String::as_str).collect();
+        let log = log_of(async {
+            let mut host = Host::new(&mount_points);
+            for mount_point in &mount_points {
+                host.answer(mount_point, Answer::After(2)).await;
+            }
+            assert_eq!(host.collect().await, mount_points[..32]);
+            for _ in 0..4 {
+                assert_eq!(host.collect().await, mount_points);
+                assert_eq!(host.took.as_secs(), 4, "waits for the last mount");
+            }
+        });
+        assert_eq!(log, [doesnt_answer("/mnt/42")]);
+    }
+
+    /// The last mount is asked late in one collection alone.
+    #[test]
+    fn waits_again_for_a_mount_once_there_is_time_for_it() {
+        let mount_points: Vec<String> = (10..27).map(|n| format!("/mnt/{n}")).collect();
+        let mount_points: Vec<&str> = mount_points.iter().map(String::as_str).collect();
+        let log = log_of(async {
+            let mut host = Host::new(&mount_points);
+            for mount_point in &mount_points[..16] {
+                host.answer(mount_point, Answer::After(4)).await;
+            }
+            host.answer("/mnt/26", Answer::After(2)).await;
+            assert_eq!(host.collect().await, mount_points[..16]);
+
+            for mount_point in &mount_points[..16] {
+                host.answer(mount_point, Answer::Usage).await;
+            }
+            for waits in [0, 2, 2] {
+                assert_eq!(host.collect().await, mount_points);
+                assert_eq!(host.took.as_secs(), waits, "waits for the last mount");
+            }
+        });
+        assert_eq!(log, [doesnt_answer("/mnt/26"), answers_again("/mnt/26")]);
+    }
+
+    /// Every second call is fast, so a collection waits for the next one,
+    /// which is slow.
+    #[test]
+    fn reports_a_fast_call_when_the_next_one_is_slow() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/slow"]);
+            host.answer("/mnt/slow", Answer::Alternates(7, 1)).await;
+            assert_eq!(
+                host.calls_reported("/mnt/slow", 7).await,
+                [None, Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]
+            );
+            assert_eq!(host.took, RUNTIME, "doesn't wait after a fast call");
+        });
+        assert_eq!(log, [doesnt_answer("/mnt/slow")]);
+    }
+
+    /// A collection waits for the mount after a fast call, and gets an error.
+    #[test]
+    fn reports_no_usage_when_the_next_call_fails() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/backup"]);
+            host.answer("/mnt/backup", Answer::After(7)).await;
+            let reported = host.calls_reported("/mnt/backup", 1).await;
+            assert_eq!(reported, [None]);
+            host.answer("/mnt/backup", Answer::Usage).await;
+            let reported = host.calls_reported("/mnt/backup", 1).await;
+            assert_eq!(reported, [Some(1)]);
+
+            host.answer("/mnt/backup", Answer::Error).await;
+            let reported = host.calls_reported("/mnt/backup", 2).await;
+            assert_eq!(reported, [None, None]);
+
+            host.answer("/mnt/backup", Answer::Usage).await;
+            let reported = host.calls_reported("/mnt/backup", 3).await;
+            assert_eq!(reported, [None, Some(7), Some(8)]);
+        });
+        let expected = [doesnt_answer("/mnt/backup"), answers_again("/mnt/backup")];
+        assert_eq!(log, expected);
+    }
+
+    /// The last mount has answered fast, and 16 that hang keep a collection
+    /// from asking it again.
+    #[test]
+    fn keeps_what_it_knows_of_a_fast_mount_that_is_not_asked() {
+        let mount_points: Vec<String> = (10..27).map(|n| format!("/mnt/{n}")).collect();
+        let mount_points: Vec<&str> = mount_points.iter().map(String::as_str).collect();
+        let log = log_of(async {
+            let mut host = Host::new(&mount_points);
+            host.answer("/mnt/26", Answer::After(7)).await;
+            assert_eq!(host.collect().await, mount_points[..16]);
+            host.answer("/mnt/26", Answer::Usage).await;
+            assert_eq!(host.collect().await, mount_points);
+
+            for mount_point in &mount_points[..16] {
+                host.answer(mount_point, Answer::Never).await;
+            }
+            for _ in 0..2 {
+                assert_eq!(host.collect().await, ["/mnt/26"]);
+            }
+        });
+        assert_eq!(log[0], doesnt_answer("/mnt/26"));
+        assert_eq!(log[17..], [answers_again("/mnt/26")]);
     }
 
     #[test]
@@ -691,46 +995,45 @@ mod tests {
         let log = log_of(async {
             let mut host = Host::new(&["/", "/mnt/backup"]);
             host.answer("/mnt/backup", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/backup"]).await;
-            assert_eq!(host.collect().await, ["/"]);
+            for _ in 0..2 {
+                assert_eq!(host.collect().await, ["/"]);
+            }
 
             host.answer("/mnt/backup", Answer::Error).await;
             host.answer("/mnt/backup", Answer::Never).await;
             for _ in 0..3 {
                 assert_eq!(host.collect().await, ["/"]);
+                assert_eq!(host.took, Duration::ZERO, "waits after an error");
             }
 
             host.answer("/mnt/backup", Answer::Usage).await;
-            assert_eq!(
-                host.stand_in.calls_for("/mnt/backup"),
-                2,
-                "calls for the mount"
-            );
-            assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
+            let calls = host.stand_in.calls_for("/mnt/backup");
+            assert_eq!(calls, 2, "calls for the mount");
+            for _ in 0..2 {
+                assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
+            }
         });
         let expected = [doesnt_answer("/mnt/backup"), answers_again("/mnt/backup")];
         assert_eq!(log, expected);
     }
 
-    /// The call fails between two collections, so none of them finds that the
-    /// mount hangs.
+    /// Every call fails between two collections.
     #[test]
     fn waits_for_no_mount_whose_call_failed_after_its_collection() {
         let log = log_of(async {
             let mut host = Host::new(&["/", "/mnt/backup"]);
-            for _ in 0..2 {
+            host.answer("/mnt/backup", Answer::Never).await;
+            assert_eq!(host.collect().await, ["/"]);
+            for _ in 0..3 {
+                host.answer("/mnt/backup", Answer::Error).await;
                 host.answer("/mnt/backup", Answer::Never).await;
-                host.lose_a_collection(&["/mnt/backup"]).await;
-                for _ in 0..3 {
-                    host.answer("/mnt/backup", Answer::Error).await;
-                    host.answer("/mnt/backup", Answer::Never).await;
-                    assert_eq!(host.collect().await, ["/"]);
-                }
-                host.answer("/mnt/backup", Answer::Usage).await;
-                assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
+                assert_eq!(host.collect().await, ["/"]);
+                assert_eq!(host.took, Duration::ZERO, "waits after an error");
             }
+            host.answer("/mnt/backup", Answer::Usage).await;
+            assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
         });
-        assert!(log.is_empty(), "{log:?}");
+        assert_eq!(log, [doesnt_answer("/mnt/backup")]);
     }
 
     #[test]
@@ -738,22 +1041,47 @@ mod tests {
         let log = log_of(async {
             let mut host = Host::new(&["/", "/mnt/backup"]);
             host.answer("/mnt/backup", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/backup"]).await;
             assert_eq!(host.collect().await, ["/"]);
 
             host.mounts[1].mnt_id = 3;
-            host.lose_a_collection(&["/mnt/backup"]).await;
+            assert_eq!(host.collect().await, ["/"]);
+            let calls = host.stand_in.calls_for("/mnt/backup");
+            assert_eq!(calls, 2, "calls for both mounts");
 
             host.answer("/mnt/backup", Answer::Usage).await;
-            assert_eq!(
-                host.stand_in.calls_for("/mnt/backup"),
-                2,
-                "calls for both mounts"
-            );
-            assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
+            for _ in 0..2 {
+                assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
+            }
             assert_eq!(host.calls.calls.len(), 0, "calls kept after they returned");
         });
-        assert_eq!(log, [doesnt_answer("/mnt/backup")]);
+        let hangs = doesnt_answer("/mnt/backup");
+        assert_eq!(log, [hangs.clone(), hangs, answers_again("/mnt/backup")]);
+    }
+
+    /// The new mount has the ID and the mount point of the one that is gone,
+    /// whose call has returned.
+    #[test]
+    fn reports_no_usage_of_the_mount_that_was_there_before() {
+        for new in [
+            mount(2, "nfs4", "backup:/", "/mnt/slow"),
+            mount(2, "cifs", "nas:/", "/mnt/slow"),
+            MountInfo {
+                majmin: "0:3".into(),
+                ..mount(2, "nfs4", "nas:/", "/mnt/slow")
+            },
+        ] {
+            let log = log_of(async {
+                let mut host = Host::new(&["/", "/mnt/slow"]);
+                host.answer("/mnt/slow", Answer::After(7)).await;
+                assert_eq!(host.calls_reported("/mnt/slow", 1).await, [None]);
+
+                host.mounts[1] = new.clone();
+                host.answer("/mnt/slow", Answer::Usage).await;
+                let reported = host.calls_reported("/mnt/slow", 2).await;
+                assert_eq!(reported, [Some(2), Some(3)], "{new:?}");
+            });
+            assert_eq!(log, [doesnt_answer("/mnt/slow")], "{new:?}");
+        }
     }
 
     #[test]
@@ -761,7 +1089,6 @@ mod tests {
         let log = log_of(async {
             let mut host = Host::new(&["/", "/mnt/backup"]);
             host.answer("/mnt/backup", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/backup"]).await;
             assert_eq!(host.collect().await, ["/"]);
 
             let mount = host.mounts.pop().unwrap();
@@ -774,12 +1101,35 @@ mod tests {
             assert_eq!(calls, 1, "calls for the mount");
             assert_eq!(host.collect().await, ["/", "/mnt/backup"]);
         });
-        let expected = [doesnt_answer("/mnt/backup"), answers_again("/mnt/backup")];
-        assert_eq!(log, expected);
+        assert_eq!(log, [doesnt_answer("/mnt/backup")]);
+    }
+
+    /// A collection that is dropped leaves its call behind, which is still
+    /// out at the next one, has returned after a long time, or was fast.
+    #[test]
+    fn goes_on_after_a_collection_that_is_dropped() {
+        let warning = [doesnt_answer("/mnt/slow")];
+        for (seconds, expected, lines) in [
+            (20, [None, Some(1), None], &warning[..]),
+            (7, [Some(1), Some(2), Some(3)], &warning),
+            (2, [Some(2), Some(3), Some(4)], &[]),
+        ] {
+            let log = log_of(async {
+                let mut host = Host::new(&["/", "/mnt/slow"]);
+                host.answer("/mnt/slow", Answer::After(seconds)).await;
+                let collection = host.usages();
+                let dropped = tokio::time::timeout(Duration::from_secs(1), collection).await;
+                assert!(dropped.is_err());
+                tokio::time::sleep(INTERVAL).await;
+                let reported = host.calls_reported("/mnt/slow", 3).await;
+                assert_eq!(reported, expected, "after {seconds} seconds");
+            });
+            assert_eq!(log, lines, "after {seconds} seconds");
+        }
     }
 
     #[test]
-    fn waits_for_no_more_than_a_group_of_calls_at_a_time() {
+    fn waits_for_no_more_than_16_calls_at_a_time() {
         let mount_points: Vec<String> = (10..50).map(|n| format!("/mnt/{n}")).collect();
         let mount_points: Vec<&str> = mount_points.iter().map(String::as_str).collect();
         log_of(async {
@@ -789,10 +1139,8 @@ mod tests {
             for mount_point in &mount_points {
                 host.answer(mount_point, Answer::Never).await;
             }
-            let mut in_flight = 0;
-            for group in mount_points.chunks(16) {
-                host.lose_a_collection(group).await;
-                in_flight += group.len();
+            for in_flight in [16, 32, 40] {
+                assert!(host.collect().await.is_empty());
                 assert_eq!(host.calls_in_flight(), in_flight, "calls in flight");
             }
 
@@ -804,7 +1152,26 @@ mod tests {
     }
 
     #[test]
-    fn loses_one_collection_to_the_mounts_of_one_server_among_many() {
+    fn asks_the_mounts_after_16_that_hang_in_the_next_collection() {
+        let mount_points: Vec<String> = (10..27).map(|n| format!("/mnt/{n}")).collect();
+        let mount_points: Vec<&str> = mount_points.iter().map(String::as_str).collect();
+        let hanging = &mount_points[..16];
+        let log = log_of(async {
+            let mut host = Host::new(&mount_points);
+            for mount_point in hanging {
+                host.answer(mount_point, Answer::Never).await;
+            }
+            assert!(host.collect().await.is_empty());
+            for _ in 0..2 {
+                assert_eq!(host.collect().await, ["/mnt/26"]);
+            }
+        });
+        let expected: Vec<String> = hanging.iter().map(|path| doesnt_answer(path)).collect();
+        assert_eq!(log, expected);
+    }
+
+    #[test]
+    fn loses_no_collection_to_the_mounts_of_one_server_among_many() {
         log_of(async {
             let mounts = (0..40).map(|n| {
                 let (fs_type, source) = match n {
@@ -815,36 +1182,35 @@ mod tests {
                 mount(n, fs_type, &source, &format!("/mnt/{n}"))
             });
             let mut host = Host::of(mounts.collect());
-            let hanging = ["/mnt/0", "/mnt/10", "/mnt/20", "/mnt/30"];
-            for mount_point in hanging {
+            for mount_point in ["/mnt/0", "/mnt/10", "/mnt/20", "/mnt/30"] {
                 host.answer(mount_point, Answer::Never).await;
             }
-            host.lose_a_collection(&hanging).await;
-            assert_eq!(host.collect().await.len(), 36);
+            for _ in 0..2 {
+                assert_eq!(host.collect().await.len(), 36);
+            }
         });
     }
 
+    /// The mounts of both servers are in turn in the table, and by their
+    /// mount points.
     #[test]
-    fn asks_a_mount_that_answers_again_after_a_group_that_hangs() {
-        let mount_points: Vec<String> = (10..30).map(|n| format!("/mnt/{n}")).collect();
-        let mount_points: Vec<&str> = mount_points.iter().map(String::as_str).collect();
-        let log = log_of(async {
-            let mut host = Host::new(&mount_points);
-            host.answer("/mnt/29", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/29"]).await;
-            assert_eq!(host.collect().await, mount_points[..19]);
-
-            host.answer("/mnt/29", Answer::Usage).await;
-            host.answer("/mnt/10", Answer::Never).await;
-            host.lose_a_collection(&["/mnt/10"]).await;
-            assert_eq!(host.collect().await, mount_points[1..]);
+    fn asks_the_mounts_of_a_server_side_by_side() {
+        log_of(async {
+            let mounts = (0..40).map(|n| {
+                let server = if n % 2 == 0 { "nas" } else { "backup" };
+                mount(n, "nfs4", &format!("{server}:/{n}"), &format!("/mnt/{n}"))
+            });
+            let mut host = Host::of(mounts.collect());
+            for n in (0..40).step_by(2) {
+                host.answer(&format!("/mnt/{n}"), Answer::Never).await;
+            }
+            assert_eq!(host.collect().await.len(), 20, "mounts that answer");
         });
-        let expected = [
-            doesnt_answer("/mnt/29"),
-            answers_again("/mnt/29"),
-            doesnt_answer("/mnt/10"),
-        ];
-        assert_eq!(log, expected);
+    }
+
+    async fn metrics_of(filesystems: &mut Filesystems) -> Vec<Metric> {
+        let collection = filesystems.collect(Instant::now() + RUNTIME).await;
+        collection.expect("no table of the mounts").unwrap()
     }
 
     #[tokio::test]
@@ -860,13 +1226,13 @@ mod tests {
             cache: LabelCache::new(Labels::new()),
         };
         for _ in 0..20 {
-            assert_eq!(filesystems.collect().await.unwrap().len(), 7);
+            assert_eq!(metrics_of(&mut filesystems).await.len(), 7);
         }
         let kept = filesystems.cache.len();
         assert!(kept <= 3, "{kept} label sets");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tells_which_filesystems_are_read_only_or_give_no_usage() {
         let table = b"1 0 8:1 / / ro,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
 2 1 8:2 / /image ro - ext4 /dev/sda2 ro
@@ -877,14 +1243,7 @@ mod tests {
         let mut host = Host::of(parse_mounts(table).unwrap());
         host.answer("/refused", Answer::Error).await;
         host.answer("/no-answer", Answer::Never).await;
-        host.lose_a_collection(&["/no-answer"]).await;
-        let mounts = host.mounts.clone();
-        let mut filesystems = Filesystems {
-            mounts: Reader::new(move || Ok(mounts.clone())),
-            calls: std::mem::replace(&mut host.calls, StatvfsCalls::new("system")),
-            cache: LabelCache::new(Labels::new()),
-        };
-        let metrics = filesystems.collect().await.unwrap();
+        let metrics = metrics_of(&mut host.filesystems()).await;
 
         let value = |family: &Family, mount_point: &str| {
             let mut series = metrics.iter().filter(|metric| {
@@ -918,58 +1277,79 @@ mod tests {
         families::assert_each_family(&metrics, &families);
     }
 
+    fn collector(runtime: Duration, sub_collectors: Vec<SubCollector>) -> UnixCollector {
+        UnixCollector {
+            name: "system".into(),
+            runtime,
+            sub_collectors,
+        }
+    }
+
+    fn loadavg() -> SubCollector {
+        let collect = |_: &mut LabelCache| Ok(vec![NODE_LOAD1.sample(1.0, Labels::new().into())]);
+        let source = Source::files(LabelCache::new(Labels::new()), collect);
+        SubCollector::new("loadavg", source)
+    }
+
     /// The collector has a filesystem on the host and one that hangs, among
-    /// files that hang and files that don't.
+    /// files that hang and files that don't. The time isn't paused, as it
+    /// stands still while a thread reads files.
     #[test]
     fn leaves_the_rest_of_a_collection_when_a_mount_or_a_file_hangs() {
-        let log = log_of(async {
-            let mut host = Host::new(&["/", "/mnt/backup"]);
-            let (release, hangs) = std::sync::mpsc::channel::<()>();
-            let loadavg =
-                |_: &mut LabelCache| Ok(vec![NODE_LOAD1.sample(1.0, Labels::new().into())]);
-            let mounts = host.mounts.clone();
-            let filesystems = Filesystems {
-                mounts: Reader::new(move || Ok(mounts.clone())),
-                calls: std::mem::replace(&mut host.calls, StatvfsCalls::new("system")),
-                cache: LabelCache::new(Labels::new()),
-            };
-            let cache = || LabelCache::new(Labels::new());
-            let hwmon = move |_: &mut LabelCache| {
-                let _ = hangs.recv();
-                Ok(Vec::new())
-            };
-            let mut collector = UnixCollector {
-                name: "system".into(),
-                runtime: Duration::from_secs(1),
-                sub_collectors: vec![
-                    SubCollector::new("hwmon", Source::files(cache(), hwmon)),
-                    SubCollector::new("filesystem", Source::Filesystems(filesystems)),
-                    SubCollector::new("loadavg", Source::files(cache(), loadavg)),
-                ],
-            };
-            let mut reported = Vec::new();
-            for answer in [Answer::Usage, Answer::Never, Answer::Never] {
-                host.answer("/mnt/backup", answer).await;
-                let metrics = tokio::time::timeout(LIMIT, collector.collect()).await;
-                let metrics = metrics.expect("the collection never ends").unwrap();
-                reported.push(metrics.len());
-            }
-            drop(release);
-            assert_eq!(reported, [7 + 7 + 1, 1, 7 + 2 + 1]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let log = journal_log::logged(|| {
+            runtime.block_on(async {
+                let mut host = Host::new(&["/", "/mnt/backup"]);
+                let (release, hangs) = std::sync::mpsc::channel::<()>();
+                let hwmon = move |_: &mut LabelCache| {
+                    let _ = hangs.recv();
+                    Ok(Vec::new())
+                };
+                let hwmon = Source::files(LabelCache::new(Labels::new()), hwmon);
+                let mut collector = collector(
+                    Duration::from_secs(1),
+                    vec![
+                        SubCollector::new("hwmon", hwmon),
+                        SubCollector::new("filesystem", Source::Filesystems(host.filesystems())),
+                        loadavg(),
+                    ],
+                );
+                let mut reported = Vec::new();
+                host.answer("/mnt/backup", Answer::Never).await;
+                for _ in 0..2 {
+                    let collection = tokio::time::timeout(RUNTIME, collector.collect()).await;
+                    let metrics = collection.expect("the collection never ends").unwrap();
+                    reported.push(metrics.len());
+                }
+                drop(release);
+                assert_eq!(reported, [7 + 2 + 1; 2]);
+            });
         });
-        let sub_collector = |message: &str, name: &str| {
-            format!("{message} collector=\"system\" sub_collector=\"{name}\"")
-                .replace("> ", ">ferrometer::collector::unix: ")
-        };
-        let hangs = "<4> sub-collector doesn't answer, left out until it does";
-        assert_eq!(
-            log,
-            [
-                sub_collector(hangs, "hwmon"),
-                sub_collector(hangs, "filesystem"),
-                doesnt_answer("/mnt/backup"),
-                sub_collector("<6> sub-collector works again", "filesystem"),
-            ]
-        );
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines[0].contains("mountpoint=\"/mnt/backup\""), "{log}");
+        assert!(lines[1].contains("sub_collector=\"hwmon\""), "{log}");
+    }
+
+    #[test]
+    fn loses_no_collection_of_the_collector_to_a_slow_mount() {
+        let log = log_of(async {
+            let mut host = Host::new(&["/", "/mnt/slow"]);
+            host.answer("/mnt/slow", Answer::After(7)).await;
+            let filesystems = Source::Filesystems(host.filesystems());
+            let filesystem = SubCollector::new("filesystem", filesystems);
+            let mut collector = collector(RUNTIME, vec![filesystem, loadavg()]);
+            let mut reported = Vec::new();
+            for _ in 0..4 {
+                let started = Instant::now();
+                reported.push(collector.collect().await.unwrap().len());
+                tokio::time::sleep_until(started + INTERVAL).await;
+            }
+            assert_eq!(reported, [7 + 2 + 1, 7 + 7 + 1, 7 + 7 + 1, 7 + 7 + 1]);
+        });
+        assert_eq!(log, [doesnt_answer("/mnt/slow")]);
     }
 }
