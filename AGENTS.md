@@ -33,8 +33,9 @@ upgrading also goes into "What an upgrade asks" in `doc/upgrading.md`.
   the request to stop that every task waits for, and `journal_log.rs`
   writes the log in the journal's form, each line with its priority as
   `<N>`, when standard error is the stream that `JOURNAL_STREAM` names.
-  The error that ends the process has that form there too. Standard output
-  is for what a command prints as its result.
+  The error that ends the process has that form there too, and so has the
+  message of a panic, by a panic hook that `main` sets there alone.
+  Standard output is for what a command prints as its result.
   There is no library crate: the tests in `tests/` run the binary.
   `reference.rs` and `reference_data.rs` are built in the tests alone, as
   [The reference](#the-reference) says, and so is `stand_in.rs`, a server
@@ -284,9 +285,11 @@ cargo clippy --all-targets --locked --no-default-features -- -D warnings
   that `JOURNAL_STREAM` names, on one that it doesn't, on a pipe and on a
   pseudoterminal, and checks the form of the log and its colors, and that
   standard output stays empty. It also checks the error that ends
-  ferrometer, on such a socket and on a pipe, that the result of a command
-  goes to standard output, and that a run goes on when nothing reads its
-  log. It needs the same features as `tests/shutdown.rs`.
+  ferrometer and the message of a panic, on such a socket and on a pipe,
+  that the result of a command goes to standard output, and that a run goes
+  on when nothing reads its log. The panic is that of `println!` in
+  `config-check` when standard output is `/dev/full`. It needs the same
+  features as `tests/shutdown.rs`.
 - The tests of the reference tie `doc/` to the code as far as
   [The reference](#the-reference) says, and no further. A change to a
   setting, a metric or a message of the log is looked for in the rest of

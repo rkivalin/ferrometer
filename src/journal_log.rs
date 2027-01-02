@@ -3,11 +3,14 @@
 //! as sd-daemon(3) says, and has no time, no level and no colors. The
 //! journal keeps a time of its own for each entry, and removes the prefix.
 
+use std::backtrace::Backtrace;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
+use std::panic::PanicHookInfo;
+use std::thread;
 
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, format::Writer};
@@ -45,8 +48,33 @@ where
     }
 }
 
-/// The error that ends the process, `text`, as the journal takes it: each
-/// of its lines with the priority `err`.
+/// What a panic hook has to say of `panic`, called on the thread that
+/// panicked: the thread, the place and the message, as Rust's own hook has
+/// them, and a backtrace if `rust_backtrace`, the value of `RUST_BACKTRACE`,
+/// asks for one.
+pub fn panic_text(panic: &PanicHookInfo<'_>, rust_backtrace: Option<&OsStr>) -> String {
+    let thread = thread::current();
+    let mut text = format!("thread '{}' panicked", thread.name().unwrap_or("<unnamed>"));
+    if let Some(location) = panic.location() {
+        text += &format!(" at {location}");
+    }
+    let payload = panic.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("Box<dyn Any>");
+    text += &format!(":\n{message}");
+    match rust_backtrace.map(OsStr::as_encoded_bytes) {
+        None | Some(b"0") => {}
+        Some(b"full") => text += &format!("\nstack backtrace:\n{:#}", Backtrace::force_capture()),
+        Some(_) => text += &format!("\nstack backtrace:\n{}", Backtrace::force_capture()),
+    }
+    text
+}
+
+/// The error that ends the process or the text of a panic, `text`, as the
+/// journal takes it: each of its lines with the priority `err`.
 pub fn error_lines(text: &str) -> String {
     let mut lines = String::new();
     write_lines(&mut lines, ERR, text).expect("a string takes every line");
@@ -183,6 +211,92 @@ mod tests {
             error_lines("Error: boom\n\nCaused by:\n    bang"),
             "<3>Error: boom\n<3>\n<3>Caused by:\n<3>    bang\n"
         );
+    }
+
+    /// What the hook writes for a panic of `panic` on a thread named `demo`,
+    /// without the place, for each of `variables` as `RUST_BACKTRACE`.
+    fn lines_of_panic<const N: usize>(
+        variables: [Option<&'static str>; N],
+        panic: impl FnOnce() + Send + 'static,
+    ) -> [String; N] {
+        use std::panic;
+        use std::sync::{Mutex, mpsc};
+
+        // The hook is that of every test, so the others keep theirs.
+        static HOOK: Mutex<()> = Mutex::new(());
+        let hook = HOOK.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let previous = panic::take_hook();
+        let (start, started) = mpsc::channel();
+        let demo = thread::Builder::new()
+            .name("demo".to_string())
+            .spawn(move || {
+                started.recv().unwrap();
+                panic()
+            })
+            .unwrap();
+        let id = demo.thread().id();
+        panic::set_hook(Box::new(move |panic| {
+            if thread::current().id() == id {
+                let lines = variables.map(|variable| {
+                    let text = panic_text(panic, variable.map(OsStr::new));
+                    error_lines(text.trim_end())
+                });
+                let _ = tx.send(lines);
+            } else {
+                previous(panic);
+            }
+        }));
+        start.send(()).unwrap();
+        assert!(demo.join().is_err());
+        drop(hook);
+        rx.recv().unwrap().map(|lines| {
+            let (first, rest) = lines.split_once('\n').unwrap();
+            let place = first.strip_prefix("<3>thread 'demo' panicked at src/journal_log.rs:");
+            let place = place.and_then(|place| place.strip_suffix(':'));
+            assert!(
+                place.is_some_and(|place| place.split(':').all(|n| n.parse::<u32>().is_ok())),
+                "the first line lacks its priority, the thread or the place: {first}"
+            );
+            rest.to_string()
+        })
+    }
+
+    #[test]
+    fn starts_each_line_of_a_panic_with_the_priority() {
+        let count = 2;
+        assert_eq!(
+            lines_of_panic([None, Some("0")], move || panic!(
+                "boom {count}\n\n    bang"
+            )),
+            ["<3>boom 2\n<3>\n<3>    bang\n"; 2]
+        );
+        assert_eq!(
+            lines_of_panic([None], || panic!("boom\nbang")),
+            ["<3>boom\n<3>bang\n"]
+        );
+        assert_eq!(
+            lines_of_panic([None], || std::panic::panic_any(1)),
+            ["<3>Box<dyn Any>\n"]
+        );
+    }
+
+    #[test]
+    fn has_the_backtrace_of_a_panic_that_the_variable_asks_for() {
+        let [short, full] = lines_of_panic([Some("1"), Some("full")], || panic!("boom"));
+        for lines in [&short, &full] {
+            assert!(
+                lines.starts_with("<3>boom\n<3>stack backtrace:\n<3>   0: "),
+                "no backtrace in:\n{lines}"
+            );
+            assert!(
+                lines.lines().all(|line| line.starts_with("<3>")),
+                "a line of the backtrace lacks its priority:\n{lines}"
+            );
+        }
+        let address = "<3>   0:     0x";
+        assert!(!short.contains(address), "addresses in:\n{short}");
+        assert!(full.contains(address), "no addresses in:\n{full}");
     }
 
     #[test]

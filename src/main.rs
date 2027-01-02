@@ -87,6 +87,13 @@ fn main() -> ExitCode {
         std::io::stderr(),
         std::env::var_os("JOURNAL_STREAM").as_deref(),
     );
+    if journal {
+        std::panic::set_hook(Box::new(|panic| {
+            let rust_backtrace = std::env::var_os("RUST_BACKTRACE");
+            let text = journal_log::panic_text(panic, rust_backtrace.as_deref());
+            report(&text, true);
+        }));
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if journal && error.use_stderr() => {
@@ -104,9 +111,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Writes the error that ends the process to standard error, in the form of
-/// the journal if `journal` says that it is the journal's stream. An error
-/// that can't be written is lost, and the exit status still tells of it.
+/// Writes the error that ends the process, or the text of a panic, to
+/// standard error, in the form of the journal if `journal` says that it is
+/// the journal's stream. An error that can't be written is lost, and the
+/// exit status still tells of it.
 fn report(error: &str, journal: bool) {
     let text = if journal {
         journal_log::error_lines(error.trim_end())

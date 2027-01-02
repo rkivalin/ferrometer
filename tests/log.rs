@@ -1,9 +1,9 @@
 //! The form of the log that `ferrometer run` writes to its standard error:
 //! the journal's when `JOURNAL_STREAM` names that very stream, and the usual
 //! one anywhere else, with colors on a terminal alone. The error that ends
-//! ferrometer goes there too, and standard output has only what a command
-//! prints as its result. Runs the real binary, because what matters is the
-//! streams that the process has.
+//! ferrometer and the message of a panic go there too, and standard output
+//! has only what a command prints as its result. Runs the real binary,
+//! because what matters is the streams that the process has.
 #![cfg(all(feature = "collector-unix", feature = "forwarder-otlphttp"))]
 
 use std::fs::File;
@@ -180,6 +180,56 @@ fn has_the_error_that_ends_it_without_a_priority_anywhere_else() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn has_a_panic_with_its_priority_on_the_stream_of_the_journal() {
+    let dir = directory("panic-journal");
+    for (variable, backtrace) in [("0", false), ("1", true)] {
+        let mut command = panicking(&dir);
+        command.env("RUST_BACKTRACE", variable);
+        let (output, log) = on_the_stream_of_the_journal(command);
+        let (place, rest) = log.split_once('\n').unwrap_or_default();
+        assert!(
+            place.starts_with("<3>thread 'main' panicked at ")
+                && rest.starts_with(&format!("<3>{PANIC}\n")),
+            "the message of a panic lacks its priority:\n{log}"
+        );
+        assert!(
+            log.lines().all(|line| line.starts_with("<3>")),
+            "a line of a panic lacks its priority:\n{log}"
+        );
+        assert_eq!(log.contains("\n<3>stack backtrace:\n"), backtrace, "{log}");
+        assert!(!output.status.success());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn has_a_panic_without_a_priority_anywhere_else() {
+    let dir = directory("panic-pipe");
+    let output = panicking(&dir).env(JOURNAL_STREAM, "1:1").output().unwrap();
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        log.contains(&format!("\n{PANIC}\nnote: run with `RUST_BACKTRACE=1`"))
+            && !log.contains("<3>"),
+        "not what Rust says of a panic:\n{log}"
+    );
+    assert!(!output.status.success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The message of the panic of `panicking`.
+const PANIC: &str = "failed printing to stdout: No space left on device (os error 28)";
+
+/// ferrometer with a command whose result has nowhere to go, which makes
+/// `println!` panic.
+fn panicking(dir: &Path) -> Command {
+    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = configuration(dir, &receiver);
+    let mut command = ferrometer(&["config-check"], &config);
+    command.stdout(File::options().write(true).open("/dev/full").unwrap());
+    command
 }
 
 #[test]
