@@ -41,6 +41,30 @@ but an older version refuses the settings that it doesn't know.
 
 ## What an upgrade asks
 
+### After 1.143
+
+An upgrade from `1.143` or older:
+
+- **A part of the system collector that takes longer than `max-runtime` is
+  left out**, such as `hwmon` with slow sensors, whose metrics arrived late
+  before. If the log of the new version has `sub-collector doesn't answer,
+  left out until it does` and nothing on the host is failing, raise
+  [`max-runtime`](configuration.md#metricscollectorsnamemax-runtime) until
+  the line no longer comes after a restart.
+- **A filesystem that can't be read has `node_filesystem_device_error` at
+  `1`**, where it was left out before. If an alert on it begins to fire for a
+  mount that ferrometer can't reach, leave that mount out of the alert by its
+  `mountpoint` ([filesystem](metrics.md#filesystem)).
+- **A scrape target that answers with something other than metrics is down**,
+  with `up` at `0`, where it was up without a sample. If an alert on `up`
+  begins to fire, correct the `url` of that collector.
+- **The log has new lines for what is lost.** Where a rule on the log looks
+  for `collect failed` or `collector exceeded max_runtime, aborted` of the
+  system collector, have it look for `sub-collector failed` and
+  `sub-collector doesn't answer`, which come once and not at every
+  collection. Where one looks for `forward failed` with `HTTP 400`, `413` or
+  `422`, have it look for `receiver refused metrics`.
+
 ### After 1.109
 
 An upgrade from `1.109` or older:
